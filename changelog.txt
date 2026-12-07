@@ -1,4 +1,4 @@
-[B]1.1.0[/B]
+[B]1.1.0.piers.1[/B]
 - Fixed merged TV show widgets collapsing to 1 poster when Kodi returns empty showtitle; replaced O(N^2) dedup with O(1) canonical DedupeTracker (uniqueid, imdbnumber, normalized title+year, prefer_episodes)
 - Added dedup-first even-quota merging (Interleaved default, Sequential, Random) & configurable Merged Widget Item Limit (default 60, 0 = Unlimited) globally and per-widget
 - Added configurable Default Cache Time setting (default 15 minutes) plus per-Group cache/refresh time override in Edit Group
