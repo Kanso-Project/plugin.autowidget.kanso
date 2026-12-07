@@ -1,0 +1,10 @@
+[B]1.0.0[/B]
+- Initial Kanso Project adoption of AutoWidget (based on drinfernoo/plugin.program.autowidget v3.7.0)
+- Full Kodi 21 (Omega) and Kodi 22 (Piers) compatibility using InfoTagVideo and InfoTagMusic setters
+- Removed deprecated ListItem.setInfo(), setCast(), setUniqueIDs(), addStreamInfo(), and script.module.six
+- Migrated settings to modern Kodi <settings version="1"> XML schema with Kanso Studio Icons default
+- Hardened background refresh service with daemon threads, waitForAbort(), and resilient FreeMemory parsing
+- Replaced legacy Extract() restore with Zip-Slip-safe pure-Python zipfile extraction
+- Added one-click "Import from Legacy AutoWidget" migration tool with automatic URL rewriting
+- Fixed 15+ upstream bugs in edit, manage, cache, menu, backup, and refresh modules
+- Added Kanso-themed artwork (icon, fanart, banner, clearlogo)

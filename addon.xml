@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<addon id="plugin.autowidget.kanso" name="Kanso AutoWidget" version="1.0.0" provider-name="Kanso Project">
+    <requires>
+        <import addon="xbmc.python" version="3.0.1"/>
+        <import addon="script.module.pil" version="5.1.0"/>
+    </requires>
+
+    <extension point="xbmc.python.pluginsource" library="main.py">
+        <provides>executable video audio</provides>
+    </extension>
+
+    <extension point="xbmc.service" library="service.py"/>
+
+    <extension point="kodi.context.item">
+        <menu id="kodi.core.main">
+            <item library="context_add.py">
+                <label>$ADDON[plugin.autowidget.kanso 30003]</label>
+                <visible>String.IsEqual(Window(10000).Property(kanso.context.autowidget),true)</visible>
+            </item>
+            <item library="context_refresh.py">
+                <label>$ADDON[plugin.autowidget.kanso 30006]</label>
+                <visible>String.Contains(ListItem.FolderPath, plugin://plugin.autowidget.kanso)</visible>
+            </item>
+            <item library="context_refresh_single.py">
+                <label>$ADDON[plugin.autowidget.kanso 30046]</label>
+                <visible>!String.IsEmpty(ListItem.Property(autoID)) + [!String.IsEqual(ListItem.Property(autoAction),static) + !String.IsEqual(ListItem.Property(autoAction),merged)]</visible>
+            </item>
+            <item library="clear_cache_single.py">
+                <label>$ADDON[plugin.autowidget.kanso 30116]</label>
+                <visible>!String.IsEmpty(ListItem.Property(autoCache))</visible>
+            </item>
+        </menu>
+    </extension>
+
+    <extension point="xbmc.addon.metadata">
+        <reuselanguageinvoker>false</reuselanguageinvoker>
+        <summary lang="en_GB">Automatically rotates and merges Kodi home-screen widgets</summary>
+        <description lang="en_GB">Kanso AutoWidget dynamically cycles, merges, and caches Kodi home-screen widgets and shortcut groups. Modernized for Kodi 21 (Omega) and Kodi 22 (Piers) based on drinfernoo's AutoWidget.</description>
+        <summary lang="es_ES">Cambia y combina widgets de Kodi automáticamente</summary>
+        <description lang="es_ES">Kanso AutoWidget cambia, combina y almacena en caché dinámicamente los widgets de la pantalla de inicio de Kodi. Modernizado para Kodi 21 (Omega) y Kodi 22 (Piers) basado en AutoWidget de drinfernoo.</description>
+        <platform>all</platform>
+        <license>LGPL-3.0-or-later</license>
+        <website>https://kanso-project.github.io/</website>
+        <source>https://github.com/Kanso-Project/plugin.autowidget.kanso</source>
+        <news>v1.0.0
+- Initial Kanso Project adoption of AutoWidget (based on drinfernoo/plugin.program.autowidget v3.7.0)
+- Full Kodi 21 (Omega) and Kodi 22 (Piers) InfoTagVideo/InfoTagMusic compatibility
+- Pure Python 3 (removed script.module.six), modern settings v1 schema, and abort-safe daemon service threads
+- Zip-Slip-safe pure-Python backup/restore and one-click Legacy AutoWidget importer
+- Kanso-themed artwork and Studio Icons integration</news>
+        <assets>
+            <icon>resources/media/icon.png</icon>
+            <fanart>resources/media/fanart.jpg</fanart>
+            <banner>resources/media/banner.png</banner>
+            <clearlogo>resources/media/clearlogo.png</clearlogo>
+        </assets>
+    </extension>
+</addon>
