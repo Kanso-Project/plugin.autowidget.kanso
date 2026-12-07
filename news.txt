@@ -1,4 +1,4 @@
-Kanso AutoWidget v1.1.0
+Kanso AutoWidget v1.1.0.omega.1
 ================================
 - Fixed merged TV show widgets collapsing to 1 poster (O(1) canonical deduplication)
 - Dedup-first even-quota Interleaved/Sequential/Random merge order & configurable Merged Item Limit (default 60)
