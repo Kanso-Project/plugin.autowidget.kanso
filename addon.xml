@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="plugin.autowidget.kanso" name="Kanso AutoWidget" version="1.0.0" provider-name="Kanso Project">
+<addon id="plugin.autowidget.kanso" name="Kanso AutoWidget" version="1.0.0.piers.1" provider-name="Kanso Project">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.pil" version="5.1.0"/>
@@ -42,7 +42,7 @@
         <license>LGPL-3.0-or-later</license>
         <website>https://kanso-project.github.io/</website>
         <source>https://github.com/Kanso-Project/plugin.autowidget.kanso</source>
-        <news>v1.0.0
+        <news>v1.0.0.piers.1
 - Initial Kanso Project adoption of AutoWidget (based on drinfernoo/plugin.program.autowidget v3.7.0)
 - Full Kodi 21 (Omega) and Kodi 22 (Piers) InfoTagVideo/InfoTagMusic compatibility
 - Pure Python 3 (removed script.module.six), modern settings v1 schema, and abort-safe daemon service threads

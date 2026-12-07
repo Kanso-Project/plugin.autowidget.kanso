@@ -1,4 +1,4 @@
-[B]1.0.0[/B]
+[B]1.0.0.piers.1[/B]
 - Initial Kanso Project adoption of AutoWidget (based on drinfernoo/plugin.program.autowidget v3.7.0)
 - Full Kodi 21 (Omega) and Kodi 22 (Piers) compatibility using InfoTagVideo and InfoTagMusic setters
 - Removed deprecated ListItem.setInfo(), setCast(), setUniqueIDs(), addStreamInfo(), and script.module.six

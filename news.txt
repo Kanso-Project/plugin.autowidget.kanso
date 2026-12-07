@@ -1,4 +1,4 @@
-Kanso AutoWidget v1.0.0
+Kanso AutoWidget v1.0.0.piers.1
 ================================
 - Adopted AutoWidget for Kanso Project with full Kodi 21 (Omega) and Kodi 22 (Piers) compatibility
 - Modern InfoTagVideo/InfoTagMusic metadata, pure Python 3, settings v1 XML, and abort-safe daemon threads
