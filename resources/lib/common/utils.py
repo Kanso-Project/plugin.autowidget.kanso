@@ -27,7 +27,14 @@ from resources.lib.common import settings
 _JSON_LOCK = threading.RLock()
 _INFO_KEYS_CACHE = None
 _HOME_PATH_CACHE = None
+_DEBUG_LOGGING_CACHE = None
 _BBCODE_RE = re.compile(r"\[/?[A-Za-z]+(?: [^\]]+)?\]")
+
+
+def refresh_debug_logging():
+    global _DEBUG_LOGGING_CACHE
+    _DEBUG_LOGGING_CACHE = settings.get_setting_bool("logging.debug", default=False)
+    return _DEBUG_LOGGING_CACHE
 
 LEGACY_ADDON_ID = "plugin.program.autowidget"
 ADDON_NAME = settings.ADDON_NAME
@@ -186,7 +193,10 @@ def log(msg, level="debug"):
     except Exception:
         pass
 
-    if settings.get_setting_bool("logging.debug", default=False):
+    global _DEBUG_LOGGING_CACHE
+    if _DEBUG_LOGGING_CACHE is None:
+        _DEBUG_LOGGING_CACHE = settings.get_setting_bool("logging.debug", default=False)
+    if _DEBUG_LOGGING_CACHE:
         try:
             addon_data = get_addon_data()
             logpath = os.path.join(addon_data, "aw_debug.log")

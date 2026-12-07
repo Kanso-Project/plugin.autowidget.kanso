@@ -249,14 +249,22 @@ class RefreshService(xbmc.Monitor):
         self.refresh_duration = max(0.25, settings.get_setting_float("service.refresh_duration", default=2.0))
         self.refresh_notification = settings.get_setting_int("service.refresh_notification", default=1)
         self.refresh_sound = settings.get_setting_bool("service.refresh_sound", default=False)
+        utils.refresh_debug_logging()
         utils.update_container(True)
 
     def _clean_widgets(self):
+        """Reset transient paging stacks on startup without ever deleting .widget files."""
         for widget_def in manage.find_defined_widgets():
             wid = widget_def.get("id")
-            if wid and not manage.clean(wid):
-                utils.log(f"Resetting {wid}")
+            if wid and widget_def.get("stack"):
+                utils.log(f"Resetting paging stack for {wid}")
                 update_path(wid, "reset")
+
+    def cleanup(self):
+        """Break Monitor <-> Player reference cycle so Kodi CPythonInvoker frees C++ handles cleanly."""
+        if getattr(self, "player", None) is not None:
+            self.player._monitor = None
+            self.player = None
 
     def tick(self, step, max_secs, abort_check=None):
         """Yield every `step` seconds up to `max_secs`, aborting immediately on Kodi shutdown."""

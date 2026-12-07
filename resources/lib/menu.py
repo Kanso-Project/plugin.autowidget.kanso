@@ -139,7 +139,7 @@ def group_menu(group_id):
 
 def active_widgets_menu():
     widgets = sorted(
-        manage.clean(all=True), key=lambda x: x.get("updated", 0), reverse=True
+        manage.find_defined_widgets(), key=lambda x: x.get("updated", 0), reverse=True
     )
     plugin_base = _plugin_prefix()
 
@@ -677,8 +677,12 @@ def merged_path(group_id, widget_id):
     if widget_def and _window != "dialog":
         selected_path_ids = widget_def.get("path", [])
     elif not widget_def:
-        # Preselect all paths cleanly regardless of count
-        idxs = manage.choose_paths(utils.get_string(30088), all_paths, threshold=None)
+        if _window == "home":
+            # Never hijack Home screen with a modal picker; auto-initialize with all group paths
+            idxs = list(range(len(all_paths)))
+        else:
+            # Preselect all paths cleanly during widget creation in Skin Settings / dialogs
+            idxs = manage.choose_paths(utils.get_string(30088), all_paths, threshold=None)
         if idxs:
             widget_def = manage.initialize(group_def, "merged", widget_id, keep=idxs)
             selected_path_ids = widget_def.get("path", [])

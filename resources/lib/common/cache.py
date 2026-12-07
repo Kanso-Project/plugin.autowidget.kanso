@@ -6,10 +6,8 @@ import json
 import math
 import os
 import random
-import threading
 import time
 
-import xbmc
 import xbmcgui
 import xbmcvfs
 
@@ -186,21 +184,8 @@ def push_cache_queue(path, widget_id=None, group_ttl_minutes=None):
         },
         "id": 1,
     }
-
-    def send():
-        monitor = xbmc.Monitor()
-        try:
-            for _ in range(10):
-                if monitor.abortRequested():
-                    return
-                if utils.call_jsonrpc(command):
-                    return
-                if monitor.waitForAbort(0.5):
-                    return
-        finally:
-            del monitor
-
-    threading.Thread(target=send, daemon=True).start()
+    # In-process C++ JSON-RPC notify (< 1ms); synchronous avoids CPythonInvoker thread waits
+    utils.call_jsonrpc(command)
 
 
 def widgets_for_path(path):
