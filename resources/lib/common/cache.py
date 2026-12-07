@@ -199,24 +199,6 @@ def widgets_for_path(path):
     return set(cache_data.get("widgets") or [])
 
 
-def _widget_shows_refresh_time(widget_id):
-    """Return True if the widget's group resolves show_refresh_time to True."""
-    wdef = manage.get_widget_by_id(widget_id)
-    if not isinstance(wdef, dict) or not wdef:
-        return False
-    gdef = manage.get_group_by_id(wdef.get("group"))
-    if isinstance(gdef, dict):
-        override = gdef.get("show_refresh_time")
-        if isinstance(override, bool):
-            return override
-        val = str(override or "default").strip().lower()
-        if val == "true":
-            return True
-        if val == "false":
-            return False
-    return settings.get_setting_bool("widgets.show_refresh_time", default=False)
-
-
 def cache_and_update(path, widget_id, cache_data, notify=None):
     """Fetch fresh directory listing for `path` and return affected widget IDs if content changed."""
     if not path:
@@ -234,15 +216,14 @@ def cache_and_update(path, widget_id, cache_data, notify=None):
 
     group_ttl = cache_data.get("ttl_minutes")
     _, files_changed = cache_files(path, widget_id, group_ttl_minutes=group_ttl)
+    if not files_changed:
+        return []
     # Re-read history so widgets bound while this fetch was in-flight are also notified
     latest_widgets = list(widgets)
     for wid in widgets_for_path(path):
         if wid and wid not in latest_widgets:
             latest_widgets.append(wid)
-    if files_changed:
-        return latest_widgets
-    # Even when list items are identical, refresh widgets displaying Last Refresh Time in their title
-    return [wid for wid in latest_widgets if _widget_shows_refresh_time(wid)]
+    return latest_widgets
 
 
 def cache_files(path, widget_id, group_ttl_minutes=None):

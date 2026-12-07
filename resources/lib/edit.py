@@ -7,6 +7,7 @@ import re
 import xbmcgui
 
 from resources.lib import manage
+from resources.lib import refresh
 from resources.lib.common import cache
 from resources.lib.common import settings
 from resources.lib.common import utils
@@ -904,6 +905,7 @@ def edit_dialog(group_id, path_id=None, base_key=None, type=""):
     updated = _show_options(group_def, path_def, type=type)
     if updated is not None:
         manage.write_path(group_def, path_def=path_def, update=path_id or "")
+        refresh.sync_all_widget_title_properties(group_id)
         group_widgets = [w.get("id") for w in manage.find_defined_widgets(group_id) if w.get("id")]
         utils.update_container(
             group_def.get("type") == "shortcut" or bool(group_widgets),
@@ -923,5 +925,6 @@ def edit_widget_dialog(widget_id):
     updated = _show_widget_options(widget_def)
     if updated is not None:
         manage.save_path_details(widget_def)
+        refresh.sync_widget_title_property(widget_id, widget_def=widget_def)
         utils.update_container(True, widget_ids=[widget_id])
         edit_widget_dialog(widget_id)

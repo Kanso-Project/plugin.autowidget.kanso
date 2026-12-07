@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="plugin.autowidget.kanso" name="Kanso AutoWidget" version="1.2.2" provider-name="Kanso Project">
+<addon id="plugin.autowidget.kanso" name="Kanso AutoWidget" version="1.2.3" provider-name="Kanso Project">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.pil" version="5.1.0"/>
@@ -46,9 +46,10 @@
         <license>LGPL-3.0-or-later</license>
         <website>https://kanso-project.github.io/</website>
         <source>https://github.com/Kanso-Project/plugin.autowidget.kanso</source>
-        <news>v1.2.2
-- Added "Show Last Refresh Time Next to Group Title" option in Settings and per-Group override (Default / Enabled / Disabled) in Edit Group
-- Displays last cache refresh clock time next to group/widget headers (PluginCategory, My Groups, Active Widgets, autoLabel/autoLastRefresh, and window property)</news>
+        <news>v1.2.3
+- Made Home screen widget titles 100% live and dynamic via Window(10000).Property(kanso.autowidget-&lt;id&gt;-title) (auto-bound when adding widgets in Skin Settings)
+- Live Home titles update instantly on startup, cache refresh (zero flicker), cycling rotation, group rename, or Show Last Refresh Time toggles
+- Also populates autoLabel with refresh time on merged widgets and keeps Skin Settings group picker clean (no static baked timestamps)</news>
         <assets>
             <icon>resources/media/icon.png</icon>
             <fanart>resources/media/fanart.jpg</fanart>
