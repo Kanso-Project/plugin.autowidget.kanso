@@ -1268,4 +1268,126 @@ def test_v120_auto_sync_exploded_group_preserves_custom_edits(kodi_env):
     assert "plugin://plugin.video.kanso/my_favorites" in by_url
 
 
+# ---------------------------------------------------------------------------
+# 9. v1.2.1 Per-Group Hide Watched & Live 10.13.0.16 Log Regressions
+# ---------------------------------------------------------------------------
+
+
+def test_v121_per_group_hide_watched_override_single_and_merged(kodi_env):
+    """Per-group hide_watched (default / true / false) overrides global widgets.hide_watched."""
+    from resources.lib import edit
+    from resources.lib import manage
+    from resources.lib import menu
+    from resources.lib.common import cache
+
+    group_def = {
+        "id": "grp-watch-override",
+        "label": "Trending",
+        "type": "widget",
+        "hide_watched": "true",
+        "paths": [
+            {"id": "p1", "label": "List 1", "file": {"file": "plugin://ex/hw1", "filetype": "directory"}},
+            {"id": "p2", "label": "List 2", "file": {"file": "plugin://ex/hw2", "filetype": "directory"}},
+        ],
+    }
+    manage.write_path(group_def)
+    manage.initialize(group_def, "static", "wid-hw-static", keep=0)
+    manage.initialize(group_def, "merged", "wid-hw-merged", keep=[0, 1])
+
+    cache.cache_expiry(
+        "plugin://ex/hw1",
+        "wid-hw-static",
+        add={
+            "result": {
+                "files": [
+                    {"label": "Watched Show", "title": "Watched Show", "type": "tvshow", "playcount": 1},
+                    {"label": "Unwatched Show", "title": "Unwatched Show", "type": "tvshow", "playcount": 0},
+                ]
+            }
+        },
+    )
+    cache.cache_expiry(
+        "plugin://ex/hw2",
+        "wid-hw-merged",
+        add={
+            "result": {
+                "files": [
+                    {"label": "Watched Movie", "title": "Watched Movie", "type": "movie", "playcount": 2},
+                    {"label": "Fresh Movie", "title": "Fresh Movie", "type": "movie", "playcount": 0},
+                ]
+            }
+        },
+    )
+
+    # Global hide_watched = false, Group hide_watched = "true" -> hides watched in BOTH static & merged!
+    kodi_env.settings["widgets.hide_watched"] = "false"
+    kodi_env.directory_items.clear()
+    menu.path_menu("grp-watch-override", "static", "wid-hw-static")
+    assert [li.label for _, _, li, _ in kodi_env.directory_items] == ["Unwatched Show"]
+
+    kodi_env.directory_items.clear()
+    menu.merged_path("grp-watch-override", "wid-hw-merged")
+    assert {li.label for _, _, li, _ in kodi_env.directory_items} == {"Unwatched Show", "Fresh Movie"}
+
+    # Global hide_watched = true, Group hide_watched = "false" (e.g. Watch History) -> keeps watched!
+    kodi_env.settings["widgets.hide_watched"] = "true"
+    grp = manage.get_group_by_id("grp-watch-override")
+    grp["hide_watched"] = "false"
+    manage.write_path(grp)
+
+    kodi_env.directory_items.clear()
+    menu.path_menu("grp-watch-override", "static", "wid-hw-static")
+    assert [li.label for _, _, li, _ in kodi_env.directory_items] == ["Watched Show", "Unwatched Show"]
+
+    kodi_env.directory_items.clear()
+    menu.merged_path("grp-watch-override", "wid-hw-merged")
+    assert len(kodi_env.directory_items) == 4
+
+    # Edit Group exposes hide_watched and formats "default" with global state
+    grp["hide_watched"] = "default"
+    opts = [str(o) for o in edit._get_options(grp)]
+    assert any("hide_watched" in o and "Default (Enabled)" in o for o in opts)
+
+    # Selecting "Disabled" (index 2) updates hide_watched to "false"
+    kodi_env.dialog_responses["select"] = 2
+    assert edit._get_value(grp, "hide_watched") == "false"
+
+
+def test_v121_service_shutdown_safety_inflight_dedup_and_ft_formatting(kodi_env):
+    """Regressions from 10.13.0.16 logs: cleanup() AttributeError, duplicate in-flight scrapes, negative ft()."""
+    from resources.lib import refresh
+    from resources.lib.common import cache
+    from resources.lib.common import utils
+
+    # 1. Negative duration formats cleanly as -0:14:51 instead of "-1 day, 23:45:09"
+    assert utils.ft(-891) == "-0:14:51"
+    assert utils.ft(900) == "0:15:00"
+
+    # 2. RefreshService shutdown safety + in-flight duplicate queue suppression
+    svc = refresh.RefreshService(start_loop=False)
+    try:
+        # Simulate path already in-flight -> duplicate onNotification MUST NOT enqueue a second copy!
+        svc._in_flight_hashes.add("deadbeef1234")
+        before_q = svc.queue.qsize()
+        ok = svc.onNotification(
+            cache.NOTIFY_SENDER,
+            "queue",
+            json.dumps(["deadbeef1234", "plugin://ex/trending", "wid-1"]),
+        )
+        assert ok is True
+        assert svc.queue.qsize() == before_q
+        svc._in_flight_hashes.discard("deadbeef1234")
+
+        # Cleanup sets svc.player = None; flushing refreshes MUST NOT raise AttributeError
+        svc._pending_refresh_widgets.add("wid-1")
+        svc.cleanup()
+        assert svc.player is None
+        assert svc._is_playing_video() is False
+        svc._flush_pending_refreshes(force=True)  # Must succeed cleanly without raising
+    finally:
+        kodi_env.abort_requested = True
+        svc.cleanup()
+
+
+
 

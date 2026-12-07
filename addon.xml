@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="plugin.autowidget.kanso" name="Kanso AutoWidget" version="1.2.0" provider-name="Kanso Project">
+<addon id="plugin.autowidget.kanso" name="Kanso AutoWidget" version="1.2.1" provider-name="Kanso Project">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.pil" version="5.1.0"/>
@@ -46,10 +46,10 @@
         <license>LGPL-3.0-or-later</license>
         <website>https://kanso-project.github.io/</website>
         <source>https://github.com/Kanso-Project/plugin.autowidget.kanso</source>
-        <news>v1.2.0
-- Fixed static/cycling Home modal guard, native PVR section shortcuts, PlayMedia URL quoting, and clone copy counts
-- Added widget/path sorting with deterministic seeded random, per-widget paging overrides, and local Virtual Paging
-- Added proactive idle background cache expiry sweeps, Hide/Unhide shortcuts, Common Path presets, cycle-safe Shortcut Subgroups, and Auto-Sync Exploded Groups</news>
+        <news>v1.2.1
+- Added per-Group "Hide Watched Items" setting (Default / Enabled / Disabled) in Edit Group for both single and merged widgets
+- Fixed RefreshService shutdown AttributeError when a cache worker completes after cleanup()
+- Deduplicated in-flight and recently-written background cache requests to prevent redundant double-scrapes</news>
         <assets>
             <icon>resources/media/icon.png</icon>
             <fanart>resources/media/fanart.jpg</fanart>

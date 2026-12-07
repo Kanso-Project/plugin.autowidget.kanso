@@ -177,7 +177,10 @@ def make_holding_path(label, art, path=None, hash=None):
 
 def ft(seconds):
     try:
-        return str(datetime.timedelta(seconds=int(seconds)))
+        secs = int(seconds)
+        if secs < 0:
+            return f"-{datetime.timedelta(seconds=abs(secs))}"
+        return str(datetime.timedelta(seconds=secs))
     except Exception:
         return "0:00:00"
 
