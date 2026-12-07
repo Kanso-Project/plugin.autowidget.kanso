@@ -1,4 +1,4 @@
-Kanso AutoWidget v1.2.4
+Kanso AutoWidget v1.2.4.piers.1
 ================================
 - Fixed missing text labels for Group Actions (Static, Cycling, Merged) in Kodi 21/22 skins
 - Preserved live Home widget title/refresh-time Window(10000) property updates
