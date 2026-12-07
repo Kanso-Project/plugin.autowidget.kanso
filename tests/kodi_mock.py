@@ -159,10 +159,14 @@ class KodiHarness:
             "widgets.paged": "true",
             "widgets.hide_duplicates": "true",
             "widgets.prefer_episodes": "true",
+            "widgets.merge_order": "0",
+            "widgets.merged_limit": "60",
+            "cache.min_ttl_minutes": "15",
             "service.refresh_enabled": "0",
             "service.refresh_duration": "2.0",
             "service.refresh_notification": "1",
             "service.refresh_sound": "false",
+            "service.legacy_library_reload": "false",
             "context.warning": "false",
             "ui.color": "white",
             "icons.video_genre_icons": "resource.images.moviegenreicons.transparent",
@@ -417,12 +421,21 @@ class KodiHarness:
             def __exit__(self, *args):
                 self.close()
 
+        class _Stat:
+            def __init__(self, path):
+                self._rp = harness.translate_path(path)
+            def st_size(self):
+                return os.path.getsize(self._rp) if os.path.exists(self._rp) else 0
+            def st_mtime(self):
+                return os.path.getmtime(self._rp) if os.path.exists(self._rp) else 0
+
         xbmcvfs.exists = _exists
         xbmcvfs.mkdirs = _mkdirs
         xbmcvfs.delete = _delete
         xbmcvfs.rmdir = _rmdir
         xbmcvfs.listdir = _listdir
         xbmcvfs.File = _VfsFile
+        xbmcvfs.Stat = _Stat
 
         # --- xbmcaddon ---
         xbmcaddon = types.ModuleType("xbmcaddon")
@@ -554,6 +567,9 @@ class KodiHarness:
             def browse(self, *args, **kwargs):
                 val = harness.dialog_responses["browse"]
                 return val(*args, **kwargs) if callable(val) else val
+            def ok(self, heading, message=""):
+                harness.dialog_responses.setdefault("ok_dialogs", []).append((heading, message))
+                return True
             def notification(self, heading, message, icon="", time=5000, sound=True):
                 harness.dialog_responses["notifications"].append((heading, message, icon, sound))
 

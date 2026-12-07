@@ -1,3 +1,12 @@
+[B]1.1.0[/B]
+- Fixed merged TV show widgets collapsing to 1 poster when Kodi returns empty showtitle; replaced O(N^2) dedup with O(1) canonical DedupeTracker (uniqueid, imdbnumber, normalized title+year, prefer_episodes)
+- Added dedup-first even-quota merging (Interleaved default, Sequential, Random) & configurable Merged Widget Item Limit (default 60, 0 = Unlimited) globally and per-widget
+- Added configurable Default Cache Time setting (default 15 minutes) plus per-Group cache/refresh time override in Edit Group
+- Hardened Stale-While-Revalidate (SWR) instant cache display: Home widgets always render from last-good cache during refreshes/reloads and preserve existing cache on transient upstream errors
+- Added Refresh AutoWidget Group context menu directly beneath Add to AutoWidget Group + Refresh/Clear Cache support for static and merged widgets
+- 5x-10x faster cache reads (compact JSON, pre-cleaned artwork on write, fast file-size lookup, no read-time .history writes, removed legacy recursive convert(), O(1) widget lookup, single-scan skin clean)
+- Atomic JSON writes (.tmp -> os.replace), balanced 2-worker Android concurrency, coalesced targeted widget reloads (eliminating Kodi 22 VideoInfoScanner warnings), orphan cache pruning, and Cache & Widget Status tool
+
 [B]1.0.0[/B]
 - Initial Kanso Project adoption of AutoWidget (based on drinfernoo/plugin.program.autowidget v3.7.0)
 - Full Kodi 21 (Omega) and Kodi 22 (Piers) compatibility using InfoTagVideo and InfoTagMusic setters

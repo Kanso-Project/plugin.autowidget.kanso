@@ -293,12 +293,12 @@ def test_refresh_service_daemon_workers_and_dedup(kodi_env):
     from resources.lib import refresh
     from resources.lib.common import cache
 
-    # Low-end detection (< 500 MB) spawns 1 daemon worker; normal (>= 500 MB) spawns 4
+    # Low-end detection (< 500 MB) spawns 1 daemon worker; normal (>= 500 MB) spawns 2 balanced workers
     kodi_env.infolabels["System.FreeMemory"] = "1024 MB"
     svc = refresh.RefreshService(start_loop=False)
     try:
         assert svc.low_end is False
-        assert len(svc._workers) == 4
+        assert len(svc._workers) == 2
         assert all(t.daemon for t in svc._workers)
         assert kodi_env.window_props.get("kanso.context.autowidget") == "true"
 
@@ -316,16 +316,30 @@ def test_refresh_service_daemon_workers_and_dedup(kodi_env):
     finally:
         kodi_env.abort_requested = True
 
+    # Low-end spawns 1 worker
+    kodi_env.abort_requested = False
+    kodi_env.infolabels["System.FreeMemory"] = "320 MB"
+    svc_low = refresh.RefreshService(start_loop=False)
+    try:
+        assert svc_low.low_end is True
+        assert len(svc_low._workers) == 1
+    finally:
+        kodi_env.abort_requested = True
+
     # Deduplication logic (prefer_episodes)
     kodi_env.abort_requested = False
     titles = [{"type": "tvshow", "label": "Breaking Bad", "imdbnumber": "tt0903747", "showtitle": "Breaking Bad"}]
-    ep = {"type": "episode", "label": "Pilot", "imdbnumber": "tt0903747", "showtitle": "Breaking Bad"}
-    # prefer_episodes=True replaces the show with the episode (not treated as duplicate)
+    ep = {"type": "episode", "label": "Pilot", "imdbnumber": "tt0903747", "showtitle": "Breaking Bad", "season": 1, "episode": 1}
+    # prefer_episodes=True keeps episode (not treated as duplicate of parent show)
     kodi_env.settings["widgets.prefer_episodes"] = "true"
     assert refresh.is_duplicate(ep, titles) is False
     # Second identical show is treated as duplicate
     show_dup = {"type": "tvshow", "label": "Breaking Bad", "imdbnumber": "tt0903747", "showtitle": "Breaking Bad"}
     assert refresh.is_duplicate(show_dup, [show_dup]) is True
+    # Regression: two DIFFERENT TV shows with empty showtitle="" MUST NOT collide!
+    show_a = {"type": "tvshow", "label": "Frieren", "title": "Frieren", "showtitle": ""}
+    show_b = {"type": "tvshow", "label": "Dandadan", "title": "Dandadan", "showtitle": ""}
+    assert refresh.is_duplicate(show_b, [show_a]) is False
 
 
 def test_menu_tools_xsp_precedence_and_router_dispatch(kodi_env):
@@ -567,3 +581,217 @@ def test_ast_kodi22_and_python3_guardrails():
                 assert (
                     "LEGACY_ADDON_ID" in line or '"""' in line or "#" in line
                 ), f"Hardcoded legacy addon ID in {path}:{lineno}: {line}"
+
+
+# ---------------------------------------------------------------------------
+# 7. v1.1.0 Regression, Even-Quota Dedup-First Merge, SWR & Context Menu Tests
+# ---------------------------------------------------------------------------
+
+
+def test_merged_tvshows_empty_showtitle_even_quota_dedup_first(kodi_env):
+    """Reproduce exact 10.13.0.16 5-list Kanso Trending Merged scenario (empty showtitle)."""
+    from resources.lib import manage
+    from resources.lib import menu
+    from resources.lib.common import cache
+    from resources.lib.common import utils
+
+    # Create a Trending group with 5 Kanso TV-show Trending paths (last path has content=None)
+    group_id = "trending-test"
+    path_specs = [
+        ("p1", "Trending Last Year", "plugin://plugin.video.kanso/trending_last_year", "tvshows"),
+        ("p2", "Trending This Year", "plugin://plugin.video.kanso/trending_this_year", "tvshows"),
+        ("p3", "Trending Last Season", "plugin://plugin.video.kanso/trending_last_season", "tvshows"),
+        ("p4", "Trending This Season", "plugin://plugin.video.kanso/trending_this_season", "tvshows"),
+        ("p5", "All Time Trending", "plugin://plugin.video.kanso/all_time_trending", None),
+    ]
+    group_def = {
+        "id": group_id,
+        "label": "Trending",
+        "type": "widget",
+        "cache_ttl": 30,
+        "paths": [
+            {
+                "id": pid,
+                "label": lbl,
+                "content": ctype,
+                "target": "widget",
+                "file": {"file": url, "filetype": "directory"},
+            }
+            for pid, lbl, url, ctype in path_specs
+        ],
+    }
+    manage.write_path(group_def)
+    widget_id = "wid-trending-merged"
+    manage.initialize(group_def, "merged", widget_id, keep=[0, 1, 2, 3, 4])
+
+    # Pre-populate 5 caches: 5 shared overlapping shows + 25 unique shows per list (with showtitle="") + Next Page
+    for list_idx, (_pid, _lbl, url, _ctype) in enumerate(path_specs):
+        items = []
+        # 5 overlapping shows across all lists (must be deduped BEFORE hitting the 60-item cap!)
+        for s in range(5):
+            items.append({
+                "type": "tvshow",
+                "label": f"Shared Hit Show {s}",
+                "title": f"Shared Hit Show {s}",
+                "showtitle": "",
+                "filetype": "directory",
+                "file": f"plugin://plugin.video.kanso/show/shared_{s}",
+                "uniqueid": {"anilist": f"shared_{s}"},
+            })
+        # 25 unique shows per list (empty showtitle="" just like real Kodi Files.GetDirectory!)
+        for u in range(25):
+            items.append({
+                "type": "tvshow",
+                "label": f"List{list_idx+1} Unique Show {u}",
+                "title": f"List{list_idx+1} Unique Show {u}",
+                "showtitle": "",
+                "filetype": "directory",
+                "file": f"plugin://plugin.video.kanso/show/l{list_idx+1}_{u}",
+                "uniqueid": {"anilist": f"l{list_idx+1}_{u}"},
+            })
+        # Trailing Next Page item (must not count against 60-item cap)
+        items.append({
+            "type": "unknown",
+            "label": "Next Page (2)",
+            "filetype": "directory",
+            "file": f"{url}?page=2",
+        })
+        cache.cache_expiry(url, widget_id, add={"result": {"files": items}}, group_ttl_minutes=30)
+
+    # 1. Interleaved (default) with merged_limit=60 -> exactly 60 unique shows, 12 evenly per list
+    kodi_env.settings["widgets.merge_order"] = "0"
+    kodi_env.settings["widgets.merged_limit"] = "60"
+    kodi_env.directory_items.clear()
+    ok, cat, ctype = menu.merged_path(group_id, widget_id)
+    assert ok is True
+    assert cat == "Trending"
+    assert ctype == "tvshows"  # Preserved despite trailing path having content=None
+    assert len(kodi_env.directory_items) == 60
+
+    rendered_labels = [li.label for _, _, li, _ in kodi_env.directory_items]
+    assert len(set(rendered_labels)) == 60  # Zero duplicates!
+    # Every item carries autoGroup for zero-click Refresh AutoWidget Group
+    assert all(li.props.get("autoGroup") == group_id for _, _, li, _ in kodi_env.directory_items)
+    # First 5 items come 1 from each of the 5 lists (interleaved!)
+    first_five_sources = [li.props.get("autoLabel") for _, _, li, _ in kodi_env.directory_items[:5]]
+    assert len(set(first_five_sources)) == 5
+    # Even distribution: 12 unique items contributed by each of the 5 lists
+    from collections import Counter
+    counts = Counter(li.props.get("autoLabel") for _, _, li, _ in kodi_env.directory_items)
+    assert all(c == 12 for c in counts.values()), f"Expected even 12 per list, got {counts}"
+
+    # 2. Sequential order with merged_limit=60 still gives 60 unique items evenly distributed
+    kodi_env.settings["widgets.merge_order"] = "1"
+    kodi_env.directory_items.clear()
+    menu.merged_path(group_id, widget_id)
+    assert len(kodi_env.directory_items) == 60
+    seq_counts = Counter(li.props.get("autoLabel") for _, _, li, _ in kodi_env.directory_items)
+    assert all(c == 12 for c in seq_counts.values()), f"Expected even 12 in sequential, got {seq_counts}"
+
+    # Verify compact cache JSON was written with zero leftover .tmp files
+    addon_data_real = kodi_env.translate_path(utils.get_addon_data())
+    assert not any(".tmp." in fn for fn in os.listdir(addon_data_real))
+
+
+def test_swr_preserves_cache_on_error_and_respects_per_group_ttl(kodi_env):
+    """Stale-While-Revalidate always displays cache on expiry and never wipes good cache on error."""
+    import time as _time
+    from resources.lib import refresh
+    from resources.lib.common import cache
+    from resources.lib.common import utils
+
+    url = "plugin://plugin.video.kanso/trending_swr"
+    wid = "wid-swr-1"
+    good_payload = {
+        "result": {
+            "files": [
+                {"type": "tvshow", "label": "Cached Anime 1", "title": "Cached Anime 1", "file": "plugin://k/1"},
+                {"type": "tvshow", "label": "Cached Anime 2", "title": "Cached Anime 2", "file": "plugin://k/2"},
+            ]
+        }
+    }
+    cache.cache_expiry(url, wid, add=good_payload, group_ttl_minutes=60)
+    path_hash = cache.path2hash(url)
+
+    # Verify per-group TTL (60m = 3600s) overrides global 15m setting
+    assert cache.get_effective_ttl_seconds(60) == 3600
+    assert cache.get_effective_ttl_seconds(0) == 900  # 15m global default
+
+    # Backdate history entry so cache is expired (> 60m old)
+    hist_path = os.path.join(utils.get_addon_data(), f"{path_hash}.history")
+    hist = utils.read_json(hist_path)
+    hist["history"][-1][0] = _time.time() - 7200
+    utils.write_json(hist_path, hist, compact=True)
+
+    # Reading expired cache MUST immediately return the 2 cached items (never blank/Loading)
+    files, _ = refresh.get_files_list(url, "Trending", wid, background=True, group_ttl_minutes=60)
+    assert [f["label"] for f in files] == ["Cached Anime 1", "Cached Anime 2"]
+
+    # Transient upstream error MUST NOT overwrite or delete the last-good cache on disk!
+    cache.cache_expiry(url, wid, add={"error": {"message": "upstream timeout"}}, group_ttl_minutes=60)
+    cache.cache_expiry(url, wid, add={"result": {"files": []}}, group_ttl_minutes=60)
+    files_after_err, _ = refresh.get_files_list(url, "Trending", wid, background=True, group_ttl_minutes=60)
+    assert [f["label"] for f in files_after_err] == ["Cached Anime 1", "Cached Anime 2"]
+
+
+def test_context_refresh_group_order_and_zero_videoinfoscanner(kodi_env):
+    """Verify Refresh AutoWidget Group context menu placement, SWR group refresh, and zero UpdateLibrary spam."""
+    from resources.lib import edit
+    from resources.lib import manage
+    from resources.lib import refresh
+    from resources.lib.common import cache
+
+    # 1. addon.xml places context_refresh_group.py directly below context_add.py
+    root = ET.parse(os.path.join(REPO_ROOT, "addon.xml")).getroot()
+    ctx_items = [el.attrib["library"] for el in root.findall("./extension[@point='kodi.context.item']/menu/item")]
+    assert ctx_items[0] == "context_add.py"
+    assert ctx_items[1] == "context_refresh_group.py"
+
+    # 2. Refresh Widget context item is now visible on static & merged widgets too
+    refresh_single_el = root.find("./extension[@point='kodi.context.item']/menu/item[@library='context_refresh_single.py']")
+    vis = refresh_single_el.findtext("visible") or ""
+    assert "static" not in vis and "merged" not in vis
+
+    # 3. refresh_group() keeps existing cache intact, bumps targeted widget property, and emits ZERO UpdateLibrary
+    group_def = {
+        "id": "grp-refresh",
+        "label": "Anime Lists",
+        "type": "widget",
+        "cache_ttl": 45,
+        "paths": [
+            {"id": "p1", "label": "List 1", "file": {"file": "plugin://ex/l1", "filetype": "directory"}},
+            {"id": "p2", "label": "List 2", "file": {"file": "plugin://ex/l2", "filetype": "directory"}},
+        ],
+    }
+    manage.write_path(group_def)
+    wid = "wid-grp-merged"
+    manage.initialize(group_def, "merged", wid, keep=[0, 1])
+    cache.cache_expiry("plugin://ex/l1", wid, add={"result": {"files": [{"label": "A", "type": "tvshow"}]}})
+    cache.cache_expiry("plugin://ex/l2", wid, add={"result": {"files": [{"label": "B", "type": "tvshow"}]}})
+
+    kodi_env.builtins.clear()
+    queued = refresh.refresh_group("grp-refresh", notify=True)
+    assert queued == 2
+    assert f"kanso.autowidget-{wid}-refresh" in kodi_env.window_props
+    assert not any("UpdateLibrary" in b for b in kodi_env.builtins)
+    # Existing caches MUST still be intact during SWR refresh!
+    h1 = cache.path2hash("plugin://ex/l1")
+    h2 = cache.path2hash("plugin://ex/l2")
+    assert os.path.exists(kodi_env.translate_path(os.path.join(kodi_env.profile_dir, f"{h1}.cache")))
+    assert os.path.exists(kodi_env.translate_path(os.path.join(kodi_env.profile_dir, f"{h2}.cache")))
+
+    # 4. clear_cache(widget_id=wid) clears ALL caches of a merged widget
+    cache.clear_cache(target=h1, widget_id=wid)
+    assert not os.path.exists(kodi_env.translate_path(os.path.join(kodi_env.profile_dir, f"{h1}.cache")))
+    assert not os.path.exists(kodi_env.translate_path(os.path.join(kodi_env.profile_dir, f"{h2}.cache")))
+
+    # 5. Edit options expose cache_ttl on groups and human-readable path labels + merge_order + item_limit on merged widgets
+    grp_opts = edit._get_options(manage.get_group_by_id("grp-refresh"))
+    assert any("cache_ttl" in str(o) and "45m" in str(o) for o in grp_opts)
+
+    w_opts = edit._get_widget_options(manage.get_widget_by_id(wid))
+    joined_w = "\n".join(str(o) for o in w_opts)
+    assert "List 1, List 2" in joined_w
+    assert "merge_order" in joined_w
+    assert "item_limit" in joined_w
+

@@ -40,8 +40,44 @@
                     </dependencies>
                     <control type="toggle"/>
                 </setting>
+                <setting id="widgets.merge_order" type="integer" label="30182" help="30233">
+                    <level>0</level>
+                    <default>0</default>
+                    <constraints>
+                        <options>
+                            <option label="30176">0</option>
+                            <option label="30177">1</option>
+                            <option label="30178">2</option>
+                        </options>
+                    </constraints>
+                    <control type="spinner" format="string"/>
+                </setting>
+                <setting id="widgets.merged_limit" type="integer" label="30183" help="30234">
+                    <level>0</level>
+                    <default>60</default>
+                    <constraints>
+                        <minimum>0</minimum>
+                        <step>10</step>
+                        <maximum>200</maximum>
+                    </constraints>
+                    <control type="slider" format="integer">
+                        <popup>false</popup>
+                    </control>
+                </setting>
             </group>
             <group id="2" label="30001">
+                <setting id="cache.min_ttl_minutes" type="integer" label="30184" help="30235">
+                    <level>0</level>
+                    <default>15</default>
+                    <constraints>
+                        <minimum>5</minimum>
+                        <step>5</step>
+                        <maximum>120</maximum>
+                    </constraints>
+                    <control type="slider" format="integer">
+                        <popup>false</popup>
+                    </control>
+                </setting>
                 <setting id="service.refresh_enabled" type="integer" label="30025" help="30206">
                     <level>0</level>
                     <default>0</default>
@@ -99,6 +135,11 @@
                             <condition operator="lt" setting="service.refresh_notification">2</condition>
                         </dependency>
                     </dependencies>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="service.legacy_library_reload" type="boolean" label="30185" help="30236">
+                    <level>2</level>
+                    <default>false</default>
                     <control type="toggle"/>
                 </setting>
                 <setting id="context.warning" type="boolean" label="30210" help="">
