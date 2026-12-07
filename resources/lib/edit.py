@@ -19,6 +19,7 @@ edit_filter = {
         "color",
         "cache_ttl",
         "hide_watched",
+        "show_refresh_time",
         "sort_by",
         "hidden",
         "synced",
@@ -149,6 +150,18 @@ def _format_hide_watched(val):
         return utils.get_string(30246)
     g_hw = settings.get_setting_bool("widgets.hide_watched", default=False)
     return f"{utils.get_string(30180)} ({_format_bool_flag(g_hw)})"
+
+
+def _format_show_refresh_time(val):
+    if isinstance(val, bool):
+        return _format_bool_flag(val)
+    mode = str(val or "default").strip().lower()
+    if mode == "true":
+        return utils.get_string(30245)
+    if mode == "false":
+        return utils.get_string(30246)
+    g_sr = settings.get_setting_bool("widgets.show_refresh_time", default=False)
+    return f"{utils.get_string(30180)} ({_format_bool_flag(g_sr)})"
 
 
 def _format_ttl(minutes):
@@ -305,6 +318,8 @@ def _show_options(group_def, path_def=None, type=""):
             edit_def["cache_ttl"] = 0
         if "hide_watched" not in edit_def:
             edit_def["hide_watched"] = "default"
+        if "show_refresh_time" not in edit_def:
+            edit_def["show_refresh_time"] = "default"
         if edit_def.get("source_path") and "synced" not in edit_def:
             edit_def["synced"] = False
     options = _get_options(edit_def)
@@ -397,6 +412,8 @@ def _get_options(edit_def, useThumbs=None):
             options.append(f"[B]{key}[/B]: {_format_ttl(val)}")
         elif key == "hide_watched":
             options.append(f"[B]{key}[/B]: {_format_hide_watched(val)}")
+        elif key == "show_refresh_time":
+            options.append(f"[B]{key}[/B]: {_format_show_refresh_time(val)}")
         elif key == "sort_by":
             options.append(f"[B]{key}[/B]: {_format_sort_by(val)}")
         elif key in ("hidden", "synced"):
@@ -622,18 +639,19 @@ def _get_value(edit_def, key):
                 return None
             edit_def[clean] = preset_vals[sel]
             return edit_def[clean]
-        if clean == "hide_watched":
-            hw_labels = [utils.get_string(sid) for _, sid in _PAGED_CHOICES]
-            hw_vals = [val for val, _ in _PAGED_CHOICES]
+        if clean in ("hide_watched", "show_refresh_time"):
+            heading = utils.get_string(30080) if clean == "hide_watched" else utils.get_string(30254)
+            tri_labels = [utils.get_string(sid) for _, sid in _PAGED_CHOICES]
+            tri_vals = [val for val, _ in _PAGED_CHOICES]
             if isinstance(default, bool):
                 cur = "true" if default else "false"
             else:
                 cur = str(default or "default").strip().lower()
-            pre = hw_vals.index(cur) if cur in hw_vals else 0
-            sel = dialog.select(utils.get_string(30080), hw_labels, preselect=pre)
+            pre = tri_vals.index(cur) if cur in tri_vals else 0
+            sel = dialog.select(heading, tri_labels, preselect=pre)
             if sel < 0:
                 return None
-            edit_def[clean] = hw_vals[sel]
+            edit_def[clean] = tri_vals[sel]
             return edit_def[clean]
         if clean == "sort_by":
             sort_labels = [utils.get_string(sid) for _, sid in _SORT_CHOICES]

@@ -185,6 +185,34 @@ def ft(seconds):
         return "0:00:00"
 
 
+def format_refresh_time(ts):
+    """Format a Unix timestamp as a clean local clock string for widget/group titles."""
+    try:
+        ts_val = float(ts or 0)
+    except (ValueError, TypeError):
+        return ""
+    if ts_val <= 0:
+        return ""
+    dt = datetime.datetime.fromtimestamp(ts_val)
+    now = datetime.datetime.now()
+    use_24h = False
+    try:
+        region_fmt = str(xbmc.getRegion("time") or "")
+        if "%H" in region_fmt:
+            use_24h = True
+    except Exception:
+        pass
+    if use_24h:
+        time_str = dt.strftime("%H:%M")
+    else:
+        hour = dt.hour % 12 or 12
+        ampm = "AM" if dt.hour < 12 else "PM"
+        time_str = f"{hour}:{dt.minute:02d} {ampm}"
+    if dt.date() == now.date():
+        return time_str
+    return f"{dt.strftime('%b')} {dt.day}, {time_str}"
+
+
 def log(msg, level="debug"):
     lvl = str(level or "debug").lower()
     if lvl == "debug":
