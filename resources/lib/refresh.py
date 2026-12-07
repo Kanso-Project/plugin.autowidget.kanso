@@ -218,6 +218,9 @@ class RefreshService(xbmc.Monitor):
         self._refresh_lock = threading.Lock()
         self._pending_refresh_widgets = set()
         self._first_pending_ts = 0.0
+        self._queue_lock = threading.Lock()
+        self._in_flight_hashes = set()
+        self._recent_writes = {}
 
         self.player = Player(monitor=self)
         utils.ensure_addon_data()
@@ -279,11 +282,21 @@ class RefreshService(xbmc.Monitor):
             elapsed += step
             yield elapsed
 
+    def _is_playing_video(self):
+        """Shutdown-safe check whether video playback is active (player may be None during cleanup)."""
+        player = getattr(self, "player", None)
+        if player is None:
+            return False
+        try:
+            return bool(player.isPlayingVideo())
+        except Exception:
+            return False
+
     def _sweep_expired_caches(self, max_items=4):
         """Proactively enqueue expired active widget caches while Kodi is idle."""
         if not self.sweep_enabled or self.abortRequested():
             return 0
-        if getattr(self, "player", None) is not None and self.player.isPlayingVideo():
+        if self._is_playing_video():
             return 0
         if not self.queue.empty():
             return 0
@@ -293,6 +306,9 @@ class RefreshService(xbmc.Monitor):
         for path_hash, path, wid in expired:
             if self.abortRequested():
                 break
+            with self._queue_lock:
+                if path_hash in self._in_flight_hashes:
+                    continue
             utils.log(f"Proactive expiry sweep queuing: {str(path_hash)[:5]} {path}", "debug")
             self.queue.put((path_hash, path, wid))
             queued += 1
@@ -323,8 +339,23 @@ class RefreshService(xbmc.Monitor):
             try:
                 parsed = json.loads(data) if isinstance(data, str) else data
                 if isinstance(parsed, (list, tuple)) and len(parsed) == 3:
-                    utils.log(f"Added to queue: {parsed[0]} {parsed[1]} {parsed[2]}", "info")
-                    self.queue.put(tuple(parsed))
+                    path_hash, path, widget_id = parsed
+                    with self._queue_lock:
+                        if path_hash in self._in_flight_hashes:
+                            utils.log(
+                                f"Skipping duplicate in-flight queue request: {str(path_hash)[:5]} {path}",
+                                "debug",
+                            )
+                            return True
+                        last_written = self._recent_writes.get(path_hash, 0.0)
+                        if last_written and (time.monotonic() - last_written) < 15.0:
+                            utils.log(
+                                f"Skipping recently-written cache request: {str(path_hash)[:5]} {path}",
+                                "debug",
+                            )
+                            return True
+                    utils.log(f"Added to queue: {path_hash} {path} {widget_id}", "info")
+                    self.queue.put((path_hash, path, widget_id))
                     return True
             except Exception as e:
                 utils.log(f"Invalid notification payload: {e}", "debug")
@@ -332,6 +363,8 @@ class RefreshService(xbmc.Monitor):
 
     def _flush_pending_refreshes(self, force=False):
         """Coalesce targeted widget refresh bumps so multi-path merged widgets reload cleanly once."""
+        if self.abortRequested():
+            return
         with self._refresh_lock:
             if not self._pending_refresh_widgets:
                 return
@@ -342,7 +375,7 @@ class RefreshService(xbmc.Monitor):
             self._pending_refresh_widgets.clear()
             self._first_pending_ts = 0.0
 
-        if batch and not self.player.isPlayingVideo() and utils.get_active_window() == "home":
+        if batch and not self.abortRequested() and not self._is_playing_video() and utils.get_active_window() == "home":
             utils.update_container(True, widget_ids=batch)
 
     def _processQueue(self):
@@ -352,7 +385,7 @@ class RefreshService(xbmc.Monitor):
 
         addon_data = utils.get_addon_data()
         while not self.abortRequested():
-            if self.player.isPlayingVideo():
+            if self._is_playing_video():
                 if self.waitForAbort(0.5):
                     break
                 continue
@@ -362,15 +395,28 @@ class RefreshService(xbmc.Monitor):
                 self._flush_pending_refreshes(force=True)
                 continue
 
-            history_path = os.path.join(addon_data, f"{path_hash}.history")
-            cache_data = utils.read_json(history_path) if xbmcvfs.exists(history_path) else None
-            utils.log(f"Dequeued cache update: {str(path_hash)[:5]} {path}", "info")
+            with self._queue_lock:
+                if path_hash in self._in_flight_hashes:
+                    continue
+                self._in_flight_hashes.add(path_hash)
 
             try:
-                affected_widgets = set(cache.cache_and_update(path, widget_id, cache_data))
-            except Exception as e:
-                utils.log(f"Queue cache update failed for {path}: {e}", "error")
-                affected_widgets = set()
+                history_path = os.path.join(addon_data, f"{path_hash}.history")
+                cache_data = utils.read_json(history_path) if xbmcvfs.exists(history_path) else None
+                utils.log(f"Dequeued cache update: {str(path_hash)[:5]} {path}", "info")
+
+                try:
+                    affected_widgets = set(cache.cache_and_update(path, widget_id, cache_data))
+                except Exception as e:
+                    utils.log(f"Queue cache update failed for {path}: {e}", "error")
+                    affected_widgets = set()
+            finally:
+                with self._queue_lock:
+                    self._in_flight_hashes.discard(path_hash)
+                    self._recent_writes[path_hash] = time.monotonic()
+
+            if self.abortRequested():
+                break
 
             if affected_widgets:
                 with self._refresh_lock:
@@ -384,12 +430,12 @@ class RefreshService(xbmc.Monitor):
     def _refresh(self, startup=False):
         if self.refresh_enabled in (0, 1) and manage.find_defined_widgets():
             notification = False
-            if self.refresh_enabled == 1 and self.player.isPlayingVideo():
+            if self.refresh_enabled == 1 and self._is_playing_video():
                 utils.log("+++++ PLAYBACK DETECTED, SKIPPING AUTOWIDGET REFRESH +++++", "info")
                 return
             if self.refresh_notification == 0:
                 notification = True
-            elif self.refresh_notification == 1 and not self.player.isPlayingVideo():
+            elif self.refresh_notification == 1 and not self._is_playing_video():
                 notification = True
 
             utils.log("+++++ REFRESHING AUTOWIDGETS +++++", "info")
@@ -398,7 +444,7 @@ class RefreshService(xbmc.Monitor):
             utils.log("+++++ AUTOWIDGET REFRESHING NOT ENABLED +++++", "info")
 
         if not startup:
-            if not (self.refresh_enabled == 1 and self.player.isPlayingVideo()):
+            if not (self.refresh_enabled == 1 and self._is_playing_video()):
                 for g in manage.find_defined_groups():
                     if g.get("synced") and g.get("source_path"):
                         sync_exploded_group(g.get("id"))

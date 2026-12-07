@@ -12,7 +12,17 @@ from resources.lib.common import settings
 from resources.lib.common import utils
 
 edit_filter = {
-    "include": ["label", "file", "art", "color", "cache_ttl", "sort_by", "hidden", "synced"]
+    "include": [
+        "label",
+        "file",
+        "art",
+        "color",
+        "cache_ttl",
+        "hide_watched",
+        "sort_by",
+        "hidden",
+        "synced",
+    ]
     + utils.art_types,
     "exclude": ["paths", "version", "type", "sort_order", "_synced"],
 }
@@ -127,6 +137,18 @@ def _format_sort_by(sort_key):
 
 def _format_bool_flag(val):
     return utils.get_string(30245) if bool(val) else utils.get_string(30246)
+
+
+def _format_hide_watched(val):
+    if isinstance(val, bool):
+        return _format_bool_flag(val)
+    mode = str(val or "default").strip().lower()
+    if mode == "true":
+        return utils.get_string(30245)
+    if mode == "false":
+        return utils.get_string(30246)
+    g_hw = settings.get_setting_bool("widgets.hide_watched", default=False)
+    return f"{utils.get_string(30180)} ({_format_bool_flag(g_hw)})"
 
 
 def _format_ttl(minutes):
@@ -281,6 +303,8 @@ def _show_options(group_def, path_def=None, type=""):
     else:
         if "cache_ttl" not in edit_def:
             edit_def["cache_ttl"] = 0
+        if "hide_watched" not in edit_def:
+            edit_def["hide_watched"] = "default"
         if edit_def.get("source_path") and "synced" not in edit_def:
             edit_def["synced"] = False
     options = _get_options(edit_def)
@@ -371,6 +395,8 @@ def _get_options(edit_def, useThumbs=None):
             options.append(f"[B]{key}[/B]: [COLOR {val}]{val}[/COLOR]")
         elif key == "cache_ttl":
             options.append(f"[B]{key}[/B]: {_format_ttl(val)}")
+        elif key == "hide_watched":
+            options.append(f"[B]{key}[/B]: {_format_hide_watched(val)}")
         elif key == "sort_by":
             options.append(f"[B]{key}[/B]: {_format_sort_by(val)}")
         elif key in ("hidden", "synced"):
@@ -595,6 +621,19 @@ def _get_value(edit_def, key):
             if sel < 0:
                 return None
             edit_def[clean] = preset_vals[sel]
+            return edit_def[clean]
+        if clean == "hide_watched":
+            hw_labels = [utils.get_string(sid) for _, sid in _PAGED_CHOICES]
+            hw_vals = [val for val, _ in _PAGED_CHOICES]
+            if isinstance(default, bool):
+                cur = "true" if default else "false"
+            else:
+                cur = str(default or "default").strip().lower()
+            pre = hw_vals.index(cur) if cur in hw_vals else 0
+            sel = dialog.select(utils.get_string(30080), hw_labels, preselect=pre)
+            if sel < 0:
+                return None
+            edit_def[clean] = hw_vals[sel]
             return edit_def[clean]
         if clean == "sort_by":
             sort_labels = [utils.get_string(sid) for _, sid in _SORT_CHOICES]
@@ -847,7 +886,11 @@ def edit_dialog(group_id, path_id=None, base_key=None, type=""):
     updated = _show_options(group_def, path_def, type=type)
     if updated is not None:
         manage.write_path(group_def, path_def=path_def, update=path_id or "")
-        utils.update_container(group_def.get("type") == "shortcut")
+        group_widgets = [w.get("id") for w in manage.find_defined_widgets(group_id) if w.get("id")]
+        utils.update_container(
+            group_def.get("type") == "shortcut" or bool(group_widgets),
+            widget_ids=group_widgets or None,
+        )
         edit_dialog(group_id, path_id, type=type)
 
 

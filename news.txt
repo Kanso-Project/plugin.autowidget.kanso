@@ -1,5 +1,5 @@
-Kanso AutoWidget v1.2.0
+Kanso AutoWidget v1.2.1
 ================================
-- Fixed Home guard (static/cycling), PVR section shortcuts, PlayMedia quoting & clone counts
-- Added Sort Order (with stable Seeded Random), per-widget Paging overrides & Virtual Paging
-- Added idle Cache Expiry Sweep, Hide/Unhide items, Path Presets, Subgroups & Auto-Sync Exploded Groups
+- Added per-Group "Hide Watched Items" override (Default / Enabled / Disabled) in Edit Group
+- Fixed RefreshService shutdown AttributeError when cache workers finish during updates
+- Deduplicated in-flight background cache scrapes & cleaned up negative expiry log formatting
