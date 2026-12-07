@@ -8,6 +8,7 @@ import xbmcgui
 
 from resources.lib import manage
 from resources.lib import refresh
+from resources.lib.common import cache
 from resources.lib.common import settings
 from resources.lib.common import utils
 
@@ -219,6 +220,7 @@ def add_group(target, group_name=""):
                 "art": _folder_art("folder-sync" if target == "widget" else "folder-shortcut"),
                 "version": settings.get_addon_info("version"),
                 "content": "",
+                "cache_ttl": 0,
                 "sort_order": str(int(manage.highest_group_sort_order()) + 1),
             }
             utils.write_json(filename, group_def)
@@ -285,6 +287,13 @@ def _add_path(group_def, labels, over=False):
         labels["content"] = None
 
     manage.write_path(group_def, path_def=labels)
+
+    # Proactively pre-warm cache in background so widgets load instantly when bound
+    raw_url = (labels.get("file") or {}).get("file", "")
+    if labels.get("target") == "widget" and raw_url:
+        cache.push_cache_queue(
+            raw_url, group_ttl_minutes=group_def.get("cache_ttl", 0)
+        )
 
 
 def _copy_path(path_def):

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Core utilities, VFS JSON I/O, artwork tinting, and JSON-RPC helpers for Kanso AutoWidget."""
+"""Core utilities, atomic VFS JSON I/O, artwork tinting, and JSON-RPC helpers for Kanso AutoWidget."""
 
 import contextlib
 import datetime
@@ -26,6 +26,8 @@ from resources.lib.common import settings
 
 _JSON_LOCK = threading.RLock()
 _INFO_KEYS_CACHE = None
+_HOME_PATH_CACHE = None
+_BBCODE_RE = re.compile(r"\[/?[A-Za-z]+(?: [^\]]+)?\]")
 
 LEGACY_ADDON_ID = "plugin.program.autowidget"
 ADDON_NAME = settings.ADDON_NAME
@@ -52,7 +54,10 @@ def get_art_path():
 
 
 def get_home_path():
-    return translatePath("special://home/")
+    global _HOME_PATH_CACHE
+    if _HOME_PATH_CACHE is None:
+        _HOME_PATH_CACHE = translatePath("special://home/")
+    return _HOME_PATH_CACHE
 
 
 def get_plugin_url(query=""):
@@ -63,7 +68,7 @@ def get_plugin_url(query=""):
     return f"{base}?{q}"
 
 
-# Backward-compatible module attributes (lazily refreshed via getters where mutable)
+# Backward-compatible module attributes
 _addon_id = get_addon_id()
 _addon_data = get_addon_data()
 _addon_root = get_addon_root()
@@ -126,27 +131,30 @@ _FALLBACK_INFO_KEYS = [
 ]
 
 
-def make_holding_path(label, art, hash=None):
-    plugin_base = get_plugin_url()
-    file_url = (
-        f"{plugin_base}?mode=clear_cache&target={hash}&refresh=&reload="
-        if hash
-        else f"{plugin_base}?mode=force&refresh=&reload="
-    )
+def strip_formatting(text):
+    """Strip Kodi BBCode tags ([B], [COLOR ...], etc.) and normalize whitespace."""
+    return _BBCODE_RE.sub("", str(text or "")).strip()
+
+
+def make_holding_path(label, art, path=None, hash=None):
     return {
-        "jsonrpc": "2.0",
-        "id": 1,
         "result": {
             "files": [
                 {
-                    "title": str(label or ""),
+                    "type": "unknown",
                     "label": str(label or ""),
-                    "file": file_url,
+                    "title": str(label or ""),
                     "art": get_art(art),
                     "filetype": "file",
+                    "file": (
+                        f"{get_plugin_url()}?mode=clear_cache&target={hash}"
+                        if hash is not None
+                        else (path or "")
+                    ),
+                    "_holding": True,
                 }
             ]
-        },
+        }
     }
 
 
@@ -182,7 +190,7 @@ def log(msg, level="debug"):
         try:
             addon_data = get_addon_data()
             logpath = os.path.join(addon_data, "aw_debug.log")
-            debug_size = xbmcvfs.Stat(logpath).st_size() if xbmcvfs.exists(logpath) else 0
+            debug_size = get_file_size(logpath)
             debug_msg = f"{time.ctime()}  {lvl.upper()}: {raw_msg}\n"
             write_file(logpath, debug_msg, mode="a" if debug_size < 1048576 else "w")
         except Exception:
@@ -269,54 +277,76 @@ def set_color(setting=False):
             yeslabel=get_string(30107),
             nolabel=get_string(30108),
         )
-
         if choice:
             raw_val = dialog.input(get_string(30109))
-            value = str(raw_val or "").strip().lower()
-            if not value:
-                return None
+            value = raw_val.lower() if raw_val else ""
         else:
+            color_list = [f"[COLOR {i}]{i}[/COLOR]" for i in colors]
+            preselect = colors.index(color) if color in colors else 0
             sel = dialog.select(
                 get_string(30110),
-                [f"[COLOR {c}]{c}[/COLOR]" for c in colors],
-                preselect=colors.index(color) if color in colors else -1,
+                color_list,
+                preselect=preselect,
             )
-            if sel < 0:
-                return None
-            value = colors[sel]
+            if sel > -1:
+                value = colors[sel]
 
-        if value not in colors:
-            hex_clean = value.lstrip("#")
-            if not re.fullmatch(r"[0-9a-f]{6}", hex_clean):
-                dialog.notification(ADDON_NAME, get_string(30111))
-                return None
-            value = f"#{hex_clean}"
+        if value == -1:
+            return None
 
-        if setting:
-            settings.set_setting_string("ui.color", value)
-        return value
+        if isinstance(value, str) and (
+            value in colors or re.match(r"^#(?:[0-9a-fA-F]{3}){1,2}$", value)
+        ):
+            if setting:
+                settings.set_setting_string("ui.color", value)
+            return value
+
+        dialog.notification(ADDON_NAME, get_string(30111))
     finally:
         del dialog
+    return None
 
 
 def get_active_window():
-    xml_raw = get_infolabel("Window.Property(xmlfile)").lower()
-    xml_file = os.path.basename(xml_raw)[:-4] if xml_raw.endswith(".xml") else os.path.basename(xml_raw)
-
-    if xbmc.getCondVisibility("Window.IsMedia()"):
+    xml_file = get_infolabel("Window.Property(xmlfile)").lower()
+    if get_condition("Window.IsMedia"):
         return "media"
     if "dialog" in xml_file:
         return "dialog"
-    if xbmc.getCondVisibility("Window.IsActive(home)"):
+    if get_condition("Window.IsVisible(home)"):
         return "home"
-    return ""
+    return "other"
 
 
-def update_container(reload=False):
+def bump_widget_refresh(widget_ids):
+    """Trigger targeted skin reloads for specific widget IDs without invoking VideoInfoScanner."""
+    if not widget_ids:
+        return 0
+    ts = str(time.time())
+    count = 0
+    for wid in widget_ids:
+        if wid:
+            set_property(f"kanso.autowidget-{wid}-refresh", ts)
+            count += 1
+    return count
+
+
+def _list_all_widget_ids():
     addon_data = get_addon_data()
+    try:
+        files = xbmcvfs.listdir(addon_data)[1]
+    except Exception:
+        return []
+    return [os.path.splitext(fn)[0] for fn in files if fn.endswith(".widget")]
+
+
+def update_container(reload=False, widget_ids=None):
     addon_id = get_addon_id()
+    addon_data = get_addon_data()
     refresh_time = os.path.join(addon_data, "refresh.time")
-    in_media = get_active_window() == "media"
+
+    active_window = get_active_window()
+    in_media = active_window == "media"
     in_plugin = in_media and get_infolabel("Container.PluginName") == addon_id
     is_scanning = get_condition("Library.IsScanningVideo") or get_condition("Library.IsScanningMusic")
     if is_scanning:
@@ -326,8 +356,17 @@ def update_container(reload=False):
         if in_media:
             write_file(refresh_time, str(time.time()))
         else:
-            log("Triggering library update to reload widgets", "debug")
-            xbmc.executebuiltin(f"UpdateLibrary(video, {ADDON_NAME})")
+            targets = list(widget_ids) if widget_ids else _list_all_widget_ids()
+            if targets:
+                log(f"Bumping targeted refresh property for {len(targets)} widget(s)", "debug")
+                bump_widget_refresh(targets)
+            if settings.get_setting_bool("service.legacy_library_reload", default=False):
+                empty_dir = os.path.join(addon_data, "empty")
+                if not xbmcvfs.exists(empty_dir):
+                    xbmcvfs.mkdirs(empty_dir)
+                empty_uri = empty_dir.rstrip("/\\") + "/"
+                log("Triggering legacy library reload on empty dir", "debug")
+                xbmc.executebuiltin(f"UpdateLibrary(video, {empty_uri}, false)")
             if xbmcvfs.exists(refresh_time):
                 remove_file(refresh_time)
     if in_plugin:
@@ -351,7 +390,7 @@ def get_unique_id(key):
 
 
 def convert(data):
-    """Ensure clean Python 3 str keys/values recursively."""
+    """Ensure clean Python 3 str keys/values recursively (legacy compatibility helper)."""
     if isinstance(data, dict):
         return {convert(k): convert(v) for k, v in data.items()}
     if isinstance(data, list):
@@ -359,6 +398,24 @@ def convert(data):
     if isinstance(data, bytes):
         return data.decode("utf-8", errors="replace")
     return data
+
+
+def get_file_size(file_path):
+    """Fast file size lookup without reading/re-serializing file contents."""
+    if not file_path:
+        return 0
+    translated = translatePath(file_path)
+    try:
+        if os.path.exists(translated):
+            return os.path.getsize(translated)
+    except OSError:
+        pass
+    try:
+        if xbmcvfs.exists(file_path):
+            return int(xbmcvfs.Stat(file_path).st_size() or 0)
+    except Exception:
+        pass
+    return 0
 
 
 def remove_file(file):
@@ -383,10 +440,50 @@ def read_file(file):
     return content
 
 
+def _is_local_path(translated_path):
+    return bool(translated_path) and "://" not in translated_path
+
+
+def _atomic_write_bytes(file, payload):
+    translated = translatePath(file)
+    if _is_local_path(translated):
+        parent = os.path.dirname(translated)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp_path = f"{translated}.tmp.{os.getpid()}.{threading.get_ident()}"
+        try:
+            with open(tmp_path, "wb") as f:
+                f.write(payload)
+            os.replace(tmp_path, translated)
+            return True
+        except OSError as e:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+            log(f"Atomic write fallback for {file}: {e}", level="debug")
+
+    with contextlib.closing(xbmcvfs.File(file, "w")) as f:
+        try:
+            f.write(bytearray(payload))
+            return True
+        except Exception as e:
+            log(f"Could not write to {file}: {e}", level="error")
+            return False
+
+
 def write_file(file, content, mode="w"):
     if not file:
         return False
     with _JSON_LOCK:
+        if mode == "w":
+            payload = (
+                bytes(content)
+                if isinstance(content, (bytes, bytearray))
+                else str(content).encode("utf-8")
+            )
+            return _atomic_write_bytes(file, payload)
         with contextlib.closing(xbmcvfs.File(file, mode)) as f:
             try:
                 if isinstance(content, (bytes, bytearray)):
@@ -405,7 +502,26 @@ def read_json(file, log_file=False, default=None):
         return fallback
     path = translatePath(file)
     with _JSON_LOCK:
-        if not xbmcvfs.exists(file) and not os.path.exists(path):
+        if _is_local_path(path):
+            if not os.path.exists(path):
+                log(f"{file} does not exist.", level="debug")
+                return fallback
+            content = ""
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    content = f.read()
+                return json.loads(content)
+            except (ValueError, TypeError, UnicodeDecodeError, OSError) as e:
+                log(f"Could not read JSON from {file}: {e}", level="error")
+                if log_file and content:
+                    log(content[:512], level="info")
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+                return fallback
+
+        if not xbmcvfs.exists(file):
             log(f"{file} does not exist.", level="debug")
             return fallback
         content = ""
@@ -413,7 +529,7 @@ def read_json(file, log_file=False, default=None):
             try:
                 raw = f.read()
                 content = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
-                data = json.loads(content)
+                return json.loads(content)
             except (ValueError, TypeError, UnicodeDecodeError, OSError) as e:
                 log(f"Could not read JSON from {file}: {e}", level="error")
                 if log_file and content:
@@ -421,26 +537,21 @@ def read_json(file, log_file=False, default=None):
                 try:
                     if xbmcvfs.exists(file):
                         xbmcvfs.delete(file)
-                    elif os.path.exists(path):
-                        os.remove(path)
                 except OSError:
                     pass
                 return fallback
-    return convert(data)
 
 
-def write_json(file, content):
+def write_json(file, content, compact=False):
     if not file:
         return False
-    payload = bytearray(json.dumps(content, indent=4).encode("utf-8"))
+    if compact:
+        serialized = json.dumps(content, separators=(",", ":"), ensure_ascii=False)
+    else:
+        serialized = json.dumps(content, indent=2, ensure_ascii=False)
+    payload = serialized.encode("utf-8")
     with _JSON_LOCK:
-        with contextlib.closing(xbmcvfs.File(file, "w")) as f:
-            try:
-                f.write(payload)
-                return True
-            except Exception as e:
-                log(f"Could not write JSON to {file}: {e}", level="error")
-                return False
+        return _atomic_write_bytes(file, payload)
 
 
 def get_string(_id, kodi=False):
@@ -531,8 +642,9 @@ def get_info_keys():
 
 
 def clear_info_keys_cache():
-    global _INFO_KEYS_CACHE
+    global _INFO_KEYS_CACHE, _HOME_PATH_CACHE
     _INFO_KEYS_CACHE = None
+    _HOME_PATH_CACHE = None
 
 
 def wait_for_abort(seconds):

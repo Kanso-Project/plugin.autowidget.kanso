@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="plugin.autowidget.kanso" name="Kanso AutoWidget" version="1.0.0.piers.1" provider-name="Kanso Project">
+<addon id="plugin.autowidget.kanso" name="Kanso AutoWidget" version="1.1.0" provider-name="Kanso Project">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.pil" version="5.1.0"/>
@@ -17,13 +17,17 @@
                 <label>$ADDON[plugin.autowidget.kanso 30003]</label>
                 <visible>String.IsEqual(Window(10000).Property(kanso.context.autowidget),true)</visible>
             </item>
+            <item library="context_refresh_group.py">
+                <label>$ADDON[plugin.autowidget.kanso 30171]</label>
+                <visible>String.IsEqual(Window(10000).Property(kanso.context.autowidget),true)</visible>
+            </item>
             <item library="context_refresh.py">
                 <label>$ADDON[plugin.autowidget.kanso 30006]</label>
                 <visible>String.Contains(ListItem.FolderPath, plugin://plugin.autowidget.kanso)</visible>
             </item>
             <item library="context_refresh_single.py">
                 <label>$ADDON[plugin.autowidget.kanso 30046]</label>
-                <visible>!String.IsEmpty(ListItem.Property(autoID)) + [!String.IsEqual(ListItem.Property(autoAction),static) + !String.IsEqual(ListItem.Property(autoAction),merged)]</visible>
+                <visible>!String.IsEmpty(ListItem.Property(autoID))</visible>
             </item>
             <item library="clear_cache_single.py">
                 <label>$ADDON[plugin.autowidget.kanso 30116]</label>
@@ -42,12 +46,13 @@
         <license>LGPL-3.0-or-later</license>
         <website>https://kanso-project.github.io/</website>
         <source>https://github.com/Kanso-Project/plugin.autowidget.kanso</source>
-        <news>v1.0.0.piers.1
-- Initial Kanso Project adoption of AutoWidget (based on drinfernoo/plugin.program.autowidget v3.7.0)
-- Full Kodi 21 (Omega) and Kodi 22 (Piers) InfoTagVideo/InfoTagMusic compatibility
-- Pure Python 3 (removed script.module.six), modern settings v1 schema, and abort-safe daemon service threads
-- Zip-Slip-safe pure-Python backup/restore and one-click Legacy AutoWidget importer
-- Kanso-themed artwork and Studio Icons integration</news>
+        <news>v1.1.0
+- Fixed merged TV show widgets collapsing to 1 poster when showtitle is empty; upgraded to O(1) canonical deduplication
+- Added dedup-first even-quota Interleaved/Sequential/Random merged ordering &amp; configurable Merged Item Limit (default 60)
+- Added global Cache Time setting (default 15m) + per-Group cache/refresh time override in Edit Group
+- Always-cached Stale-While-Revalidate (SWR) loading so Home widgets stay instant and never blank out on reload
+- Added Refresh AutoWidget Group context menu directly beneath Add to AutoWidget Group + Refresh/Clear Cache on static &amp; merged widgets
+- 5x-10x faster cache reads, atomic JSON writes, and zero-VideoInfoScanner targeted widget reloads</news>
         <assets>
             <icon>resources/media/icon.png</icon>
             <fanart>resources/media/fanart.jpg</fanart>

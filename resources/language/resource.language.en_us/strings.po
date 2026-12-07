@@ -1047,3 +1047,79 @@ msgstr "Create a ZIP archive of your groups, widgets, caches, and settings."
 msgctxt "#30232"
 msgid "Restore groups, widgets, caches, or settings from a backup ZIP archive."
 msgstr "Restore groups, widgets, caches, or settings from a backup ZIP archive."
+
+msgctxt "#30171"
+msgid "Refresh AutoWidget Group"
+msgstr "Refresh AutoWidget Group"
+
+msgctxt "#30172"
+msgid "Refreshing group {}..."
+msgstr "Refreshing group {}..."
+
+msgctxt "#30173"
+msgid "Cache & Widget Status"
+msgstr "Cache & Widget Status"
+
+msgctxt "#30174"
+msgid "Open Settings"
+msgstr "Open Settings"
+
+msgctxt "#30175"
+msgid "Groups: {}\nActive Widgets: {}\nCached Paths: {} ({})\nDefault Cache Time: {}\nMerged Order: {}\nMerged Item Limit: {}"
+msgstr "Groups: {}\nActive Widgets: {}\nCached Paths: {} ({})\nDefault Cache Time: {}\nMerged Order: {}\nMerged Item Limit: {}"
+
+msgctxt "#30176"
+msgid "Interleaved (Round-Robin)"
+msgstr "Interleaved (Round-Robin)"
+
+msgctxt "#30177"
+msgid "Sequential"
+msgstr "Sequential"
+
+msgctxt "#30178"
+msgid "Random"
+msgstr "Random"
+
+msgctxt "#30179"
+msgid "Unlimited"
+msgstr "Unlimited"
+
+msgctxt "#30180"
+msgid "Default"
+msgstr "Default"
+
+msgctxt "#30181"
+msgid "Group Cache Time"
+msgstr "Group Cache Time"
+
+msgctxt "#30182"
+msgid "Merged Widget Order"
+msgstr "Merged Widget Order"
+
+msgctxt "#30183"
+msgid "Merged Widget Item Limit (0 = Unlimited)"
+msgstr "Merged Widget Item Limit (0 = Unlimited)"
+
+msgctxt "#30184"
+msgid "Default Cache Time (in minutes)"
+msgstr "Default Cache Time (in minutes)"
+
+msgctxt "#30185"
+msgid "Use Legacy Library Reload Fallback"
+msgstr "Use Legacy Library Reload Fallback"
+
+msgctxt "#30233"
+msgid "Order used when combining items across merged lists. Interleaved alternates top unique items evenly across every list."
+msgstr "Order used when combining items across merged lists. Interleaved alternates top unique items evenly across every list."
+
+msgctxt "#30234"
+msgid "Maximum combined unique items shown in a merged widget (after deduplication), drawn evenly from the top of each list. Set to 0 for unlimited."
+msgstr "Maximum combined unique items shown in a merged widget (after deduplication), drawn evenly from the top of each list. Set to 0 for unlimited."
+
+msgctxt "#30235"
+msgid "Default cache lifetime in minutes before background revalidation (can be overridden per Group in Edit Group). Cached widgets always display immediately while refreshing."
+msgstr "Default cache lifetime in minutes before background revalidation (can be overridden per Group in Edit Group). Cached widgets always display immediately while refreshing."
+
+msgctxt "#30236"
+msgid "Trigger a Kodi Video Library update on an empty folder when refreshing widgets. Leave off unless your skin strips AutoWidget refresh tokens."
+msgstr "Trigger a Kodi Video Library update on an empty folder when refreshing widgets. Leave off unless your skin strips AutoWidget refresh tokens."

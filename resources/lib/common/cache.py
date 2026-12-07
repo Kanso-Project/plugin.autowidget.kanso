@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Thread-safe predictive widget cache and playback-history tracker for Kanso AutoWidget."""
+"""Thread-safe Stale-While-Revalidate predictive widget cache and playback tracker for Kanso AutoWidget."""
 
 import hashlib
 import json
@@ -14,10 +14,13 @@ import xbmcgui
 import xbmcvfs
 
 from resources.lib import manage
+from resources.lib.common import settings
 from resources.lib.common import utils
 
 _startup_time = time.time()
-DEFAULT_CACHE_TIME = 60 * 5
+DEFAULT_CACHE_MINUTES = 15
+DEFAULT_CACHE_TIME = 60 * DEFAULT_CACHE_MINUTES
+MAX_HISTORY_ENTRIES = 100
 NOTIFY_SENDER = "KansoAutoWidget"
 
 
@@ -25,9 +28,51 @@ def _playback_history_path():
     return os.path.join(utils.get_addon_data(), "cache.history")
 
 
-def clear_cache(target=None):
+def get_effective_ttl_seconds(group_ttl_minutes=None):
+    """Resolve effective cache TTL in seconds (per-group override > global setting > 15m default)."""
+    if group_ttl_minutes is not None:
+        try:
+            g_mins = int(float(group_ttl_minutes))
+            if g_mins > 0:
+                return max(60, g_mins * 60)
+        except (ValueError, TypeError):
+            pass
+    global_mins = settings.get_setting_int("cache.min_ttl_minutes", default=DEFAULT_CACHE_MINUTES)
+    if global_mins <= 0:
+        global_mins = DEFAULT_CACHE_MINUTES
+    return max(60, global_mins * 60)
+
+
+def clean_directory_files(files):
+    """Normalize and clean artwork/cast URLs once (called at cache-write time to keep reads O(1))."""
+    cleaned = []
+    for file_item in files or []:
+        if not isinstance(file_item, dict):
+            continue
+        new_file = {k: v for k, v in file_item.items() if v is not None}
+        if isinstance(new_file.get("art"), dict):
+            new_file["art"] = {
+                art_k: utils.clean_artwork_url(art_v)
+                for art_k, art_v in new_file["art"].items()
+                if art_v is not None
+            }
+        if isinstance(new_file.get("cast"), list):
+            clean_cast = []
+            for entry in new_file["cast"]:
+                if isinstance(entry, dict):
+                    copy_entry = dict(entry)
+                    copy_entry["thumbnail"] = utils.clean_artwork_url(entry.get("thumbnail", ""))
+                    clean_cast.append(copy_entry)
+                else:
+                    clean_cast.append(entry)
+            new_file["cast"] = clean_cast
+        cleaned.append(new_file)
+    return cleaned
+
+
+def clear_cache(target=None, widget_id=None):
     addon_data = utils.get_addon_data()
-    if not target:
+    if not target and not widget_id:
         dialog = xbmcgui.Dialog()
         try:
             choice = dialog.yesno(utils.ADDON_NAME, utils.get_string(30117))
@@ -39,15 +84,45 @@ def clear_cache(target=None):
                 listing = xbmcvfs.listdir(addon_data)
             except Exception:
                 listing = ([], [])
-            for file in [
+            for fn in [
                 i
                 for j in listing
                 for i in j
                 if i.endswith((".cache", ".history", ".queue", ".time"))
             ]:
-                utils.remove_file(os.path.join(addon_data, file))
+                utils.remove_file(os.path.join(addon_data, fn))
+            utils.update_container(True)
+        return
+
+    hashes_to_clear = set()
+    if target:
+        hashes_to_clear.add(str(target))
+
+    if widget_id:
+        widget_def = manage.get_widget_by_id(widget_id)
+        if isinstance(widget_def, dict) and widget_def:
+            group_id = widget_def.get("group")
+            path_ids = widget_def.get("path")
+            if isinstance(path_ids, str):
+                path_ids = [path_ids]
+            elif not isinstance(path_ids, list):
+                path_ids = []
+            group_def = manage.get_group_by_id(group_id) if group_id else {}
+            path_map = {p.get("id"): p for p in group_def.get("paths", []) if isinstance(p, dict)}
+            for pid in path_ids:
+                pdef = path_map.get(pid)
+                if isinstance(pdef, dict):
+                    raw_url = (pdef.get("file") or {}).get("file", "")
+                    if raw_url:
+                        hashes_to_clear.add(path2hash(raw_url))
+
+    for h in hashes_to_clear:
+        if h:
+            utils.remove_file(os.path.join(addon_data, f"{h}.cache"))
+
+    if widget_id:
+        utils.update_container(True, widget_ids=[widget_id])
     else:
-        utils.remove_file(os.path.join(addon_data, f"{target}.cache"))
         utils.update_container(True)
 
 
@@ -70,13 +145,13 @@ def read_history(path, create_if_missing=True):
     if not xbmcvfs.exists(history_path):
         if create_if_missing:
             cache_data = {"history": [], "widgets": []}
-            utils.write_json(history_path, cache_data)
+            utils.write_json(history_path, cache_data, compact=True)
             return cache_data
         return None
     return utils.read_json(history_path, default={"history": [], "widgets": []})
 
 
-def push_cache_queue(path, widget_id=None):
+def push_cache_queue(path, widget_id=None, group_ttl_minutes=None):
     path_hash = path2hash(path)
     if not path_hash:
         return
@@ -89,9 +164,17 @@ def push_cache_queue(path, widget_id=None):
     if history.get("path", "") != path:
         history["path"] = path
         changed = True
+    if group_ttl_minutes is not None:
+        try:
+            g_mins = int(float(group_ttl_minutes))
+        except (ValueError, TypeError):
+            g_mins = 0
+        if history.get("ttl_minutes") != g_mins:
+            history["ttl_minutes"] = g_mins
+            changed = True
     if changed:
         history_path = os.path.join(utils.get_addon_data(), f"{path_hash}.history")
-        utils.write_json(history_path, history)
+        utils.write_json(history_path, history, compact=True)
 
     command = {
         "jsonrpc": "2.0",
@@ -146,11 +229,12 @@ def cache_and_update(path, widget_id, cache_data, notify=None):
         if widget_def is not None:
             notify(widget_def.get("label", ""), path)
 
-    _, files_changed = cache_files(path, widget_id)
+    group_ttl = cache_data.get("ttl_minutes")
+    _, files_changed = cache_files(path, widget_id, group_ttl_minutes=group_ttl)
     return widgets if files_changed else []
 
 
-def cache_files(path, widget_id):
+def cache_files(path, widget_id, group_ttl_minutes=None):
     info_keys = utils.get_info_keys()
     params = {
         "jsonrpc": "2.0",
@@ -162,11 +246,13 @@ def cache_files(path, widget_id):
         "id": 1,
     }
     files = utils.call_jsonrpc(params)
-    _, _, changed = cache_expiry(path, widget_id, add=files)
+    _, _, changed = cache_expiry(
+        path, widget_id, add=files, group_ttl_minutes=group_ttl_minutes
+    )
     return files, changed
 
 
-def cache_expiry(path, widget_id, add=None, background=True):
+def cache_expiry(path, widget_id, add=None, background=True, group_ttl_minutes=None):
     addon_data = utils.get_addon_data()
     path_hash = path2hash(path)
     if not path_hash:
@@ -174,49 +260,76 @@ def cache_expiry(path, widget_id, add=None, background=True):
     cache_path = os.path.join(addon_data, f"{path_hash}.cache")
     history_path = os.path.join(addon_data, f"{path_hash}.history")
 
-    cache_data = utils.read_json(history_path) if xbmcvfs.exists(history_path) else None
+    hist_exists = xbmcvfs.exists(history_path)
+    cache_data = utils.read_json(history_path) if hist_exists else None
     if not isinstance(cache_data, dict):
         cache_data = {}
         since_read = 0
+        hist_dirty = True
     else:
         since_read = time.time() - last_read(path_hash)
+        hist_dirty = False
 
     history = cache_data.setdefault("history", [])
     widgets = cache_data.setdefault("widgets", [])
     if widget_id and widget_id not in widgets:
         widgets.append(widget_id)
+        hist_dirty = True
+    if path and cache_data.get("path") != path:
+        cache_data["path"] = path
+        hist_dirty = True
+    if group_ttl_minutes is not None:
+        try:
+            g_mins = int(float(group_ttl_minutes))
+        except (ValueError, TypeError):
+            g_mins = 0
+        if cache_data.get("ttl_minutes") != g_mins:
+            cache_data["ttl_minutes"] = g_mins
+            hist_dirty = True
 
+    effective_ttl = get_effective_ttl_seconds(cache_data.get("ttl_minutes"))
     expiry = time.time() - 20
     contents = None
-    changed = True
+    changed = False
     size = 0
 
     if add is not None:
-        cache_json = json.dumps(add) if isinstance(add, dict) else ""
-        if not add or not cache_json.strip():
-            result = "Invalid Write"
-        elif "error" in add or not add.get("result", {}).get("files"):
-            result = "Error"
+        raw_files = add.get("result", {}).get("files") if isinstance(add, dict) else None
+        if not isinstance(add, dict) or not add:
+            result = "Invalid Write (preserved existing cache)"
+        elif "error" in add or not raw_files:
+            # Stale-While-Revalidate guard: NEVER wipe a good existing cache on transient upstream failure
+            result = "Error (preserved existing cache)"
         else:
-            utils.write_json(cache_path, add)
-            contents = add
-            size = len(cache_json)
+            cleaned_payload = {
+                "result": {"files": clean_directory_files(raw_files)},
+                "_cleaned": True,
+            }
+            cache_json = json.dumps(cleaned_payload, separators=(",", ":"), ensure_ascii=False)
+            utils.write_json(cache_path, cleaned_payload, compact=True)
+            contents = cleaned_payload
+            size = len(cache_json.encode("utf-8"))
             content_hash = path2hash(cache_json)
             changed = history[-1][1] != content_hash if history else True
             history.append((time.time(), content_hash))
-            if cache_data.get("path") != path:
-                cache_data["path"] = path
-            utils.write_json(history_path, cache_data)
-            pred_dur = predict_update_frequency(history)
+            if len(history) > MAX_HISTORY_ENTRIES:
+                cache_data["history"] = history[-MAX_HISTORY_ENTRIES:]
+                history = cache_data["history"]
+            utils.write_json(history_path, cache_data, compact=True)
+            pred_dur = predict_update_frequency(history, min_ttl=effective_ttl)
             expiry = history[-1][0] + pred_dur * 0.75
             result = "Wrote"
     else:
-        utils.write_json(history_path, cache_data)
+        if hist_dirty or not hist_exists:
+            utils.write_json(history_path, cache_data, compact=True)
+
         if not xbmcvfs.exists(cache_path):
             result = "Empty"
             if background:
                 contents = utils.make_holding_path(utils.get_string(30143), "refresh")
-                push_cache_queue(path, widget_id=widget_id)
+                push_cache_queue(
+                    path, widget_id=widget_id, group_ttl_minutes=cache_data.get("ttl_minutes")
+                )
         else:
             contents = utils.read_json(cache_path, log_file=True, default=None)
             if not contents:
@@ -225,17 +338,22 @@ def cache_expiry(path, widget_id, add=None, background=True):
                     contents = utils.make_holding_path(
                         utils.get_string(30137).format(path_hash), "alert"
                     )
-                    push_cache_queue(path, widget_id=widget_id)
+                    push_cache_queue(
+                        path, widget_id=widget_id, group_ttl_minutes=cache_data.get("ttl_minutes")
+                    )
             else:
-                size = len(json.dumps(contents))
+                size = utils.get_file_size(cache_path)
                 if history:
-                    expiry = history[-1][0] + predict_update_frequency(history)
+                    expiry = history[-1][0] + predict_update_frequency(history, min_ttl=effective_ttl)
                 if expiry > time.time():
                     result = "Read"
                 elif not background:
                     result = "Skip already updated"
                 else:
-                    push_cache_queue(path, widget_id=widget_id)
+                    # Stale-While-Revalidate: serve cached items immediately while revalidating
+                    push_cache_queue(
+                        path, widget_id=widget_id, group_ttl_minutes=cache_data.get("ttl_minutes")
+                    )
                     result = "Read and queue"
 
     utils.log(
@@ -247,15 +365,22 @@ def cache_expiry(path, widget_id, add=None, background=True):
 
 def last_read(path_hash):
     path = os.path.join(utils.get_addon_data(), f"{path_hash}.history")
+    translated = utils.translatePath(path)
+    try:
+        if os.path.exists(translated):
+            return os.path.getmtime(translated)
+    except OSError:
+        pass
     try:
         return xbmcvfs.Stat(path).st_mtime()
     except Exception:
         return 0
 
 
-def predict_update_frequency(history):
+def predict_update_frequency(history, min_ttl=None):
+    base_ttl = float(min_ttl if min_ttl is not None else get_effective_ttl_seconds())
     if not history:
-        return DEFAULT_CACHE_TIME
+        return base_ttl
     update_count = 0
     duration = 0
     changes = []
@@ -276,7 +401,7 @@ def predict_update_frequency(history):
 
     durations = [d for d, count in changes if count > 1]
     if not durations:
-        return DEFAULT_CACHE_TIME
+        return base_ttl
     med_dur = sorted(durations)[max(0, int(math.floor(len(durations) / 2)) - 1)]
     avg_dur = sum(durations) / len(durations)
     total_counts = sum(c for _, c in changes) or 1
@@ -286,9 +411,56 @@ def predict_update_frequency(history):
         f"avg_dur {avg_dur:0.0f}s, med_dur {med_dur:0.0f}s, weighted {weighted:0.0f}s, ones {ones:0.2f}",
         "debug",
     )
-    if ones > 0.9 or DEFAULT_CACHE_TIME > avg_dur / 2.0:
-        return DEFAULT_CACHE_TIME
+    if ones > 0.9 or base_ttl > avg_dur / 2.0:
+        return base_ttl
     return avg_dur / 2.0
+
+
+def get_cache_stats():
+    """Return summary metrics for Tools -> Cache & Widget Status."""
+    addon_data = utils.get_addon_data()
+    try:
+        files = xbmcvfs.listdir(addon_data)[1]
+    except Exception:
+        files = []
+    groups = [f for f in files if f.endswith(".group")]
+    widgets = [f for f in files if f.endswith(".widget")]
+    caches = [f for f in files if f.endswith(".cache")]
+    total_bytes = sum(utils.get_file_size(os.path.join(addon_data, f)) for f in caches)
+    return {
+        "groups": len(groups),
+        "widgets": len(widgets),
+        "cached_paths": len(caches),
+        "total_bytes": total_bytes,
+    }
+
+
+def prune_orphan_caches(active_widget_ids, max_age_days=7):
+    """Remove orphaned .cache/.history files whose widgets no longer exist and are stale."""
+    addon_data = utils.get_addon_data()
+    active_set = set(active_widget_ids or [])
+    cutoff = time.time() - (float(max_age_days) * 86400.0)
+    pruned = 0
+    try:
+        files = xbmcvfs.listdir(addon_data)[1]
+    except Exception:
+        return 0
+
+    for fn in files:
+        if not fn.endswith(".history") or fn == "cache.history":
+            continue
+        hist_path = os.path.join(addon_data, fn)
+        path_hash = os.path.splitext(fn)[0]
+        hist = utils.read_json(hist_path, default={})
+        if not isinstance(hist, dict):
+            continue
+        widgets = [w for w in (hist.get("widgets") or []) if w in active_set]
+        mtime = last_read(path_hash)
+        if not widgets and mtime > 0 and mtime < cutoff:
+            utils.remove_file(hist_path)
+            utils.remove_file(os.path.join(addon_data, f"{path_hash}.cache"))
+            pruned += 1
+    return pruned
 
 
 def widgets_changed_by_watching(media_type):
@@ -306,7 +478,7 @@ def widgets_changed_by_watching(media_type):
     all_hist = [
         hist_path
         for hist_path in all_hist
-        if (xbmcvfs.Stat(hist_path).st_mtime() - _startup_time) >= 0
+        if (last_read(os.path.splitext(os.path.basename(hist_path))[0]) - _startup_time) >= 0
     ]
     if not all_hist:
         return
@@ -411,4 +583,4 @@ def save_playback_history(media_type, playback_percentage, path):
     plays.append((time.time(), media_type))
     if len(plays) > 500:
         history["plays"] = plays[-500:]
-    utils.write_json(hist_path, history)
+    utils.write_json(hist_path, history, compact=True)

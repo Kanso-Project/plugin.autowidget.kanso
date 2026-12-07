@@ -6,6 +6,14 @@ import xbmcaddon
 ADDON_ID = "plugin.autowidget.kanso"
 ADDON_NAME = "Kanso AutoWidget"
 
+# Pure-Python string cache (zero C++ SWIG references retained across invoker exit)
+_ADDON_INFO_CACHE = {}
+
+
+def clear_cache():
+    """Clear pure-Python addon info cache (e.g. on settings change or test reset)."""
+    _ADDON_INFO_CACHE.clear()
+
 
 def _open_addon(addon=None):
     return xbmcaddon.Addon(str(addon)) if addon else xbmcaddon.Addon()
@@ -192,11 +200,17 @@ def open_settings(addon=None):
 
 
 def get_addon_info(label, addon=None):
+    key = (str(addon or ""), str(label))
+    if not addon and key in _ADDON_INFO_CACHE:
+        return _ADDON_INFO_CACHE[key]
     _addon = None
     try:
         _addon = _open_addon(addon)
         val = _addon.getAddonInfo(str(label))
-        return str(val) if val is not None else ""
+        result = str(val) if val is not None else ""
+        if not addon and result:
+            _ADDON_INFO_CACHE[key] = result
+        return result
     except Exception:
         if not addon and label == "id":
             return ADDON_ID
