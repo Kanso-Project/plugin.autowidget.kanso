@@ -1,8 +1,5 @@
-Kanso AutoWidget v1.1.0.piers.1
+Kanso AutoWidget v1.1.1
 ================================
-- Fixed merged TV show widgets collapsing to 1 poster (O(1) canonical deduplication)
-- Dedup-first even-quota Interleaved/Sequential/Random merge order & configurable Merged Item Limit (default 60)
-- Global Cache Time setting (15m default) + per-Group cache/refresh time override in Edit Group
-- Always-cached Stale-While-Revalidate loading so Home widgets stay instant and never blank out
-- Added Refresh AutoWidget Group context menu directly under Add to AutoWidget Group
-- 5x-10x faster cache reads, atomic JSON writes & zero-VideoInfoScanner targeted reloads
+- Fixed unexpected "Choose Paths to Merge" popup after updates/restarts
+- Service startup & Active Widgets never auto-delete .widget files; fail-safe manual Clean
+- Clean CPythonInvoker service exit & instant synchronous Refresh AutoWidget Group
