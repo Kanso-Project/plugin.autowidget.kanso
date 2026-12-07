@@ -1,5 +1,5 @@
-Kanso AutoWidget v1.1.1
+Kanso AutoWidget v1.2.0
 ================================
-- Fixed unexpected "Choose Paths to Merge" popup after updates/restarts
-- Service startup & Active Widgets never auto-delete .widget files; fail-safe manual Clean
-- Clean CPythonInvoker service exit & instant synchronous Refresh AutoWidget Group
+- Fixed Home guard (static/cycling), PVR section shortcuts, PlayMedia quoting & clone counts
+- Added Sort Order (with stable Seeded Random), per-widget Paging overrides & Virtual Paging
+- Added idle Cache Expiry Sweep, Hide/Unhide items, Path Presets, Subgroups & Auto-Sync Exploded Groups

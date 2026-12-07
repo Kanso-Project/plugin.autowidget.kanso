@@ -12,12 +12,23 @@ from resources.lib.common import settings
 from resources.lib.common import utils
 
 edit_filter = {
-    "include": ["label", "file", "art", "color", "cache_ttl"] + utils.art_types,
-    "exclude": ["paths", "version", "type", "sort_order"],
+    "include": ["label", "file", "art", "color", "cache_ttl", "sort_by", "hidden", "synced"]
+    + utils.art_types,
+    "exclude": ["paths", "version", "type", "sort_order", "_synced"],
 }
 widget_filter = {
-    "include": ["action", "refresh", "path", "merge_order", "item_limit"],
-    "exclude": ["stack", "version", "label", "current", "updated"],
+    "include": [
+        "action",
+        "refresh",
+        "path",
+        "merge_order",
+        "item_limit",
+        "sort_by",
+        "show_next",
+        "paged",
+        "page_size",
+    ],
+    "exclude": ["stack", "version", "label", "current", "updated", "sort_seed", "virtual_page"],
 }
 color_tag = re.compile(r"\[\w+(?: \w+)*\](?:\[\w+(?: \w+)*\])?(\w+)(?:\[/\w+\])?\[/\w+\]")
 
@@ -44,6 +55,78 @@ _CACHE_TTL_PRESETS = [
 
 _MERGE_ORDER_OPTIONS = ("default", "interleaved", "sequential", "random")
 _ITEM_LIMIT_PRESETS = (-1, 0, 20, 40, 60, 100, 150, 200)
+_PAGE_SIZE_PRESETS = (-1, 0, 10, 15, 20, 25, 30, 40, 50, 75, 100)
+_SORT_CHOICES = (
+    ("default", 30180),
+    ("title_asc", 30187),
+    ("title_desc", 30188),
+    ("year_desc", 30189),
+    ("year_asc", 30190),
+    ("rating_desc", 30191),
+    ("date_desc", 30192),
+    ("random", 30178),
+)
+_SHOW_NEXT_CHOICES = (
+    (-1, 30180),
+    (0, 30064),
+    (1, 30083),
+    (2, 30062),
+)
+_PAGED_CHOICES = (
+    ("default", 30180),
+    ("true", 30245),
+    ("false", 30246),
+)
+
+# Curated common Kodi paths & built-ins (#20)
+COMMON_PATH_PRESETS = (
+    ("Movies Library", "videodb://movies/titles/", "directory", "videos"),
+    ("TV Shows Library", "videodb://tvshows/titles/", "directory", "videos"),
+    ("Music Library", "musicdb://", "directory", "music"),
+    ("Video Add-ons", "addons://sources/video/", "directory", "videos"),
+    ("Program Add-ons", "addons://sources/executable/", "directory", "programs"),
+    ("Favourites", "favourites://", "directory", "videos"),
+    ("Settings", "ActivateWindow(Settings)", "file", "settings"),
+    ("Live TV Guide", "pvr://guide/tv/", "directory", "tvguide"),
+    ("Live TV Channels", "pvr://channels/tv/", "directory", "tvchannels"),
+    ("Live TV Recordings", "pvr://recordings/tv/", "directory", "tvrecordings"),
+    ("Live TV Timers", "pvr://timers/tv/", "directory", "tvtimers"),
+    ("Radio Guide", "pvr://guide/radio/", "directory", "radioguide"),
+    ("Radio Channels", "pvr://channels/radio/", "directory", "radiochannels"),
+    ("Update Video Library", "UpdateLibrary(video)", "file", "videos"),
+    ("Clean Video Library", "CleanLibrary(video)", "file", "videos"),
+    ("Reload Skin", "ReloadSkin()", "file", "programs"),
+    ("Quit Kodi", "Quit", "file", "programs"),
+)
+
+
+def apply_path_preset(path_def, preset_index):
+    """Apply one of COMMON_PATH_PRESETS onto a path_def dict (updating file, filetype, window)."""
+    if not isinstance(path_def, dict):
+        return None
+    if preset_index < 0 or preset_index >= len(COMMON_PATH_PRESETS):
+        return None
+    _name, url, filetype, window = COMMON_PATH_PRESETS[preset_index]
+    file_dict = path_def.setdefault("file", {})
+    if not isinstance(file_dict, dict):
+        file_dict = {}
+        path_def["file"] = file_dict
+    file_dict["file"] = url
+    file_dict["filetype"] = filetype
+    path_def["window"] = window
+    return file_dict
+
+
+def _format_sort_by(sort_key):
+    key = str(sort_key or "default").strip().lower()
+    for val, sid in _SORT_CHOICES:
+        if val == key:
+            return utils.get_string(sid)
+    return utils.get_string(30180)
+
+
+def _format_bool_flag(val):
+    return utils.get_string(30245) if bool(val) else utils.get_string(30246)
 
 
 def _format_ttl(minutes):
@@ -191,8 +274,15 @@ def _warn():
 
 def _show_options(group_def, path_def=None, type=""):
     edit_def = path_def if path_def else group_def
-    if not path_def and "cache_ttl" not in edit_def:
-        edit_def["cache_ttl"] = 0
+    if path_def:
+        edit_def.setdefault("hidden", False)
+        if path_def.get("target") == "widget":
+            edit_def.setdefault("sort_by", "default")
+    else:
+        if "cache_ttl" not in edit_def:
+            edit_def["cache_ttl"] = 0
+        if edit_def.get("source_path") and "synced" not in edit_def:
+            edit_def["synced"] = False
     options = _get_options(edit_def)
     remove_label = utils.get_string(30013) if path_def else utils.get_string(30012)
     options.append(f"[COLOR firebrick]{remove_label}[/COLOR]")
@@ -230,9 +320,14 @@ def _show_options(group_def, path_def=None, type=""):
 
 
 def _show_widget_options(edit_def):
+    edit_def.setdefault("sort_by", "default")
+    edit_def.setdefault("show_next", -1)
+    edit_def.setdefault("paged", "default")
     if edit_def.get("action") == "merged":
         edit_def.setdefault("merge_order", "default")
         edit_def.setdefault("item_limit", -1)
+    else:
+        edit_def.setdefault("page_size", -1)
     options = _get_widget_options(edit_def)
     options.append(f"[COLOR firebrick]{utils.get_string(30089)}[/COLOR]")
 
@@ -266,6 +361,8 @@ def _get_options(edit_def, useThumbs=None):
         val = edit_def.get(key)
         if val is None:
             continue
+        if key == "synced" and not edit_def.get("source_path"):
+            continue
         if key in utils.art_types:
             li = xbmcgui.ListItem(f"[B]{key}[/B]: {val}")
             li.setArt({"icon": str(val)})
@@ -274,6 +371,10 @@ def _get_options(edit_def, useThumbs=None):
             options.append(f"[B]{key}[/B]: [COLOR {val}]{val}[/COLOR]")
         elif key == "cache_ttl":
             options.append(f"[B]{key}[/B]: {_format_ttl(val)}")
+        elif key == "sort_by":
+            options.append(f"[B]{key}[/B]: {_format_sort_by(val)}")
+        elif key in ("hidden", "synced"):
+            options.append(f"[B]{key}[/B]: {_format_bool_flag(val)}")
         else:
             formatted_key = (
                 f"[COLOR goldenrod]{key}[/COLOR]"
@@ -312,7 +413,14 @@ def _get_widget_options(edit_def):
         if key not in edit_def:
             continue
         _def = edit_def[key]
-        if key not in ("item_limit", "merge_order") and (not _def or _def == -1):
+        if key not in (
+            "item_limit",
+            "merge_order",
+            "sort_by",
+            "show_next",
+            "paged",
+            "page_size",
+        ) and (not _def or _def == -1):
             continue
         formatted_key = (
             f"[COLOR goldenrod]{key}[/COLOR]"
@@ -369,6 +477,41 @@ def _get_widget_options(edit_def):
                 label = utils.get_string(30179)
             else:
                 label = str(lim)
+        elif key == "sort_by":
+            label = _format_sort_by(_def)
+        elif key == "show_next":
+            try:
+                sn = int(_def)
+            except (ValueError, TypeError):
+                sn = -1
+            if sn < 0:
+                g_sn = settings.get_setting_int("widgets.show_next", default=1)
+                g_lbl = dict(_SHOW_NEXT_CHOICES).get(g_sn, 30083)
+                label = f"{utils.get_string(30180)} ({utils.get_string(g_lbl)})"
+            else:
+                label = utils.get_string(dict(_SHOW_NEXT_CHOICES).get(sn, 30083))
+        elif key == "paged":
+            p_val = str(_def or "default").strip().lower()
+            if p_val == "default":
+                g_paged = settings.get_setting_bool("widgets.paged", default=True)
+                label = f"{utils.get_string(30180)} ({_format_bool_flag(g_paged)})"
+            else:
+                label = _format_bool_flag(p_val == "true")
+        elif key == "page_size":
+            if edit_def.get("action") == "merged":
+                continue
+            try:
+                ps = int(_def)
+            except (ValueError, TypeError):
+                ps = -1
+            if ps < 0:
+                g_ps = settings.get_setting_int("widgets.virtual_page_size", default=0)
+                g_str = utils.get_string(30246) if g_ps <= 0 else str(g_ps)
+                label = f"{utils.get_string(30180)} ({g_str})"
+            elif ps == 0:
+                label = utils.get_string(30246)
+            else:
+                label = str(ps)
 
         options.append(f"[B]{formatted_key}[/B]: {label}")
 
@@ -422,6 +565,19 @@ def _get_value(edit_def, key):
                 return None
 
             subkey = _clean_key(options[idx])
+            if clean == "file" and subkey == "file":
+                method = dialog.select(
+                    utils.get_string(30237),
+                    [utils.get_string(30238), utils.get_string(30239)],
+                )
+                if method < 0:
+                    return None
+                if method == 1:
+                    preset_labels = [f"{name} ({url})" for name, url, _, _ in COMMON_PATH_PRESETS]
+                    p_idx = dialog.select(utils.get_string(30239), preset_labels)
+                    if p_idx < 0:
+                        return None
+                    return apply_path_preset(edit_def, p_idx)
             value = _get_value(edit_def[clean], subkey)
             if value is not None:
                 edit_def[clean][subkey] = value
@@ -439,6 +595,24 @@ def _get_value(edit_def, key):
             if sel < 0:
                 return None
             edit_def[clean] = preset_vals[sel]
+            return edit_def[clean]
+        if clean == "sort_by":
+            sort_labels = [utils.get_string(sid) for _, sid in _SORT_CHOICES]
+            sort_vals = [val for val, _ in _SORT_CHOICES]
+            cur = str(default or "default").strip().lower()
+            pre = sort_vals.index(cur) if cur in sort_vals else 0
+            sel = dialog.select(utils.get_string(30186), sort_labels, preselect=pre)
+            if sel < 0:
+                return None
+            edit_def[clean] = sort_vals[sel]
+            return edit_def[clean]
+        if clean in ("hidden", "synced"):
+            heading = utils.get_string(30195) if clean == "hidden" else utils.get_string(30241)
+            bool_labels = [utils.get_string(30246), utils.get_string(30245)]
+            sel = dialog.select(heading, bool_labels, preselect=1 if bool(default) else 0)
+            if sel < 0:
+                return None
+            edit_def[clean] = bool(sel == 1)
             return edit_def[clean]
 
         if clean in utils.art_types:
@@ -585,6 +759,57 @@ def _get_widget_value(edit_def, key):
             if choice < 0:
                 return None
             value = _ITEM_LIMIT_PRESETS[choice]
+            updated = True
+        elif key == "sort_by":
+            sort_labels = [utils.get_string(sid) for _, sid in _SORT_CHOICES]
+            sort_vals = [val for val, _ in _SORT_CHOICES]
+            cur = str(edit_def.get("sort_by") or "default").strip().lower()
+            pre = sort_vals.index(cur) if cur in sort_vals else 0
+            choice = dialog.select(utils.get_string(30186), sort_labels, preselect=pre)
+            if choice < 0:
+                return None
+            value = sort_vals[choice]
+            updated = True
+        elif key == "show_next":
+            sn_labels = [utils.get_string(sid) for _, sid in _SHOW_NEXT_CHOICES]
+            sn_vals = [val for val, _ in _SHOW_NEXT_CHOICES]
+            try:
+                cur_sn = int(edit_def.get("show_next", -1))
+            except (ValueError, TypeError):
+                cur_sn = -1
+            pre = sn_vals.index(cur_sn) if cur_sn in sn_vals else 0
+            choice = dialog.select(utils.get_string(30250), sn_labels, preselect=pre)
+            if choice < 0:
+                return None
+            value = sn_vals[choice]
+            updated = True
+        elif key == "paged":
+            p_labels = [utils.get_string(sid) for _, sid in _PAGED_CHOICES]
+            p_vals = [val for val, _ in _PAGED_CHOICES]
+            cur_p = str(edit_def.get("paged") or "default").strip().lower()
+            pre = p_vals.index(cur_p) if cur_p in p_vals else 0
+            choice = dialog.select(utils.get_string(30249), p_labels, preselect=pre)
+            if choice < 0:
+                return None
+            value = p_vals[choice]
+            updated = True
+        elif key == "page_size":
+            ps_labels = [
+                utils.get_string(30180)
+                if v < 0
+                else (utils.get_string(30246) if v == 0 else str(v))
+                for v in _PAGE_SIZE_PRESETS
+            ]
+            try:
+                cur_ps = int(edit_def.get("page_size", -1))
+            except (ValueError, TypeError):
+                cur_ps = -1
+            pre = _PAGE_SIZE_PRESETS.index(cur_ps) if cur_ps in _PAGE_SIZE_PRESETS else 0
+            choice = dialog.select(utils.get_string(30242), ps_labels, preselect=pre)
+            if choice < 0:
+                return None
+            value = _PAGE_SIZE_PRESETS[choice]
+            edit_def["virtual_page"] = 0
             updated = True
         else:
             default = edit_def.get(key, "")

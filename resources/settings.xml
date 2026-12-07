@@ -64,6 +64,18 @@
                         <popup>false</popup>
                     </control>
                 </setting>
+                <setting id="widgets.virtual_page_size" type="integer" label="30242" help="30251">
+                    <level>0</level>
+                    <default>0</default>
+                    <constraints>
+                        <minimum>0</minimum>
+                        <step>5</step>
+                        <maximum>100</maximum>
+                    </constraints>
+                    <control type="slider" format="integer">
+                        <popup>false</popup>
+                    </control>
+                </setting>
             </group>
             <group id="2" label="30001">
                 <setting id="cache.min_ttl_minutes" type="integer" label="30184" help="30235">
@@ -74,6 +86,28 @@
                         <step>5</step>
                         <maximum>120</maximum>
                     </constraints>
+                    <control type="slider" format="integer">
+                        <popup>false</popup>
+                    </control>
+                </setting>
+                <setting id="cache.background_sweep_enabled" type="boolean" label="30243" help="30252">
+                    <level>0</level>
+                    <default>true</default>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="cache.background_sweep_minutes" type="integer" label="30244" help="30253" parent="cache.background_sweep_enabled">
+                    <level>0</level>
+                    <default>5</default>
+                    <constraints>
+                        <minimum>5</minimum>
+                        <step>5</step>
+                        <maximum>60</maximum>
+                    </constraints>
+                    <dependencies>
+                        <dependency type="visible">
+                            <condition operator="is" setting="cache.background_sweep_enabled">true</condition>
+                        </dependency>
+                    </dependencies>
                     <control type="slider" format="integer">
                         <popup>false</popup>
                     </control>

@@ -1123,3 +1123,127 @@ msgstr "Default cache lifetime in minutes before background revalidation (can be
 msgctxt "#30236"
 msgid "Trigger a Kodi Video Library update on an empty folder when refreshing widgets. Leave off unless your skin strips AutoWidget refresh tokens."
 msgstr "Trigger a Kodi Video Library update on an empty folder when refreshing widgets. Leave off unless your skin strips AutoWidget refresh tokens."
+
+msgctxt "#30186"
+msgid "Sort Order"
+msgstr "Sort Order"
+
+msgctxt "#30187"
+msgid "Title (A-Z)"
+msgstr "Title (A-Z)"
+
+msgctxt "#30188"
+msgid "Title (Z-A)"
+msgstr "Title (Z-A)"
+
+msgctxt "#30189"
+msgid "Year (Newest)"
+msgstr "Year (Newest)"
+
+msgctxt "#30190"
+msgid "Year (Oldest)"
+msgstr "Year (Oldest)"
+
+msgctxt "#30191"
+msgid "Rating (Highest)"
+msgstr "Rating (Highest)"
+
+msgctxt "#30192"
+msgid "Date Added / Premiered (Newest)"
+msgstr "Date Added / Premiered (Newest)"
+
+msgctxt "#30193"
+msgid "Hide"
+msgstr "Hide"
+
+msgctxt "#30194"
+msgid "Unhide"
+msgstr "Unhide"
+
+msgctxt "#30195"
+msgid "Hidden"
+msgstr "Hidden"
+
+msgctxt "#30196"
+msgid "Add Subgroup"
+msgstr "Add Subgroup"
+
+msgctxt "#30197"
+msgid "Create New Subgroup"
+msgstr "Create New Subgroup"
+
+msgctxt "#30198"
+msgid "Link Existing Shortcut Group"
+msgstr "Link Existing Shortcut Group"
+
+msgctxt "#30199"
+msgid "Cannot link subgroup: circular reference detected."
+msgstr "Cannot link subgroup: circular reference detected."
+
+msgctxt "#30237"
+msgid "Choose Path Input Method"
+msgstr "Choose Path Input Method"
+
+msgctxt "#30238"
+msgid "Custom Path (Manual Entry)"
+msgstr "Custom Path (Manual Entry)"
+
+msgctxt "#30239"
+msgid "Choose Common Kodi Path Preset"
+msgstr "Choose Common Kodi Path Preset"
+
+msgctxt "#30240"
+msgid "Enable auto-sync for this exploded group on refresh?"
+msgstr "Enable auto-sync for this exploded group on refresh?"
+
+msgctxt "#30241"
+msgid "Auto-Sync Exploded Group"
+msgstr "Auto-Sync Exploded Group"
+
+msgctxt "#30242"
+msgid "Virtual Page Size (0 = Off)"
+msgstr "Virtual Page Size (0 = Off)"
+
+msgctxt "#30243"
+msgid "Background Cache Expiry Sweep"
+msgstr "Background Cache Expiry Sweep"
+
+msgctxt "#30244"
+msgid "Expiry Sweep Interval (in minutes)"
+msgstr "Expiry Sweep Interval (in minutes)"
+
+msgctxt "#30245"
+msgid "Enabled"
+msgstr "Enabled"
+
+msgctxt "#30246"
+msgid "Disabled"
+msgstr "Disabled"
+
+msgctxt "#30247"
+msgid "No eligible shortcut groups available to link."
+msgstr "No eligible shortcut groups available to link."
+
+msgctxt "#30248"
+msgid "Added subgroup {}."
+msgstr "Added subgroup {}."
+
+msgctxt "#30249"
+msgid "Paged Widget Mode"
+msgstr "Paged Widget Mode"
+
+msgctxt "#30250"
+msgid "Show Next Page"
+msgstr "Show Next Page"
+
+msgctxt "#30251"
+msgid "Split long unpaged lists into local pages of this size from cache (0 = disabled). Can be overridden per widget in Edit Widget."
+msgstr "Split long unpaged lists into local pages of this size from cache (0 = disabled). Can be overridden per widget in Edit Widget."
+
+msgctxt "#30252"
+msgid "Periodically check for expired active widget caches while idle and refresh them in the background before you return to Home."
+msgstr "Periodically check for expired active widget caches while idle and refresh them in the background before you return to Home."
+
+msgctxt "#30253"
+msgid "How often (in minutes) the background service checks for expired active widget caches while idle."
+msgstr "How often (in minutes) the background service checks for expired active widget caches while idle."

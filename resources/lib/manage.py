@@ -3,6 +3,7 @@
 
 import os
 import random
+import time
 
 import xbmcgui
 import xbmcvfs
@@ -182,6 +183,12 @@ def initialize(group_def, action, widget_id, save=True, keep=None):
         "path": path_def,
         "version": settings.get_addon_info("version"),
         "current": path_idx,
+        "sort_by": "default",
+        "sort_seed": int(time.time()),
+        "show_next": -1,
+        "paged": "default",
+        "page_size": -1,
+        "virtual_page": 0,
     }
     if cycle_paths:
         params["cycle_paths"] = cycle_paths
@@ -193,6 +200,49 @@ def initialize(group_def, action, widget_id, save=True, keep=None):
         save_path_details(params)
 
     return params
+
+
+def would_create_cycle(parent_group_id, child_group_id):
+    """Return True if linking child_group_id under parent_group_id creates a circular subgroup graph."""
+    if not parent_group_id or not child_group_id:
+        return True
+    if parent_group_id == child_group_id:
+        return True
+
+    visited = set()
+    frontier = [child_group_id]
+    while frontier:
+        current_id = frontier.pop(0)
+        if current_id in visited:
+            continue
+        visited.add(current_id)
+        gdef = get_group_by_id(current_id)
+        if not isinstance(gdef, dict):
+            continue
+        for p in gdef.get("paths", []) or []:
+            if not isinstance(p, dict) or p.get("target") != "subgroup":
+                continue
+            sub_id = str(p.get("subgroup_id") or "")
+            if sub_id == parent_group_id:
+                return True
+            if sub_id and sub_id not in visited:
+                frontier.append(sub_id)
+    return False
+
+
+def toggle_path_hidden(group_id, path_id):
+    """Toggle hidden visibility state on a path inside a group and refresh container."""
+    group_def = get_group_by_id(group_id)
+    if not isinstance(group_def, dict) or not group_def:
+        return None
+    for p in group_def.get("paths", []):
+        if isinstance(p, dict) and p.get("id") == path_id:
+            new_state = not bool(p.get("hidden", False))
+            p["hidden"] = new_state
+            write_path(group_def)
+            utils.update_container(group_def.get("type") == "shortcut")
+            return new_state
+    return None
 
 
 def write_path(group_def, path_def=None, update=""):
