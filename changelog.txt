@@ -1,3 +1,7 @@
+[B]1.2.4[/B]
+- Fixed missing/blank text labels on Group Actions (Static, Cycling, Merged) in Kodi 21/22 skins (including Arctic Zephyr) caused by $INFO[Window(10000).Property(...)] inside plugin ListItem labels; restored plain readable "{Group} (Static)", "{Group} (Cycling)", and "{Group} (Merged)" labels
+- Preserved live Window(10000).Property(kanso.autowidget-<id>-title) and -last_refresh updates via RefreshService for Home screen widgets
+
 [B]1.2.3[/B]
 - Made Home screen widget titles truly live & dynamic: widget creation items now bind $INFO[Window(10000).Property(kanso.autowidget-<id>-title)] (pre-populated for clean display in Skin Settings) so Home titles update automatically on every cache refresh, cycling rotation, group rename, and Settings/Edit Group Show Last Refresh Time toggle with zero widget flicker
 - RefreshService populates live title properties for all active widgets immediately on Kodi startup, onSettingsChanged(), and after every background cache write

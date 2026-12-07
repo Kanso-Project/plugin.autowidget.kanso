@@ -1289,13 +1289,9 @@ def _create_action_items(group_def, _id):
             ("merged", str(uuid.uuid4()), utils.get_string(30065).format(group_name), "merge"),
         )
         for act_name, wid, picker_label, icon_name in action_specs:
-            # Pre-populate the Window(10000) title property so Skin Settings renders the readable
-            # label while saving the dynamic $INFO[...] token as the Home screen widget title.
-            title_prop_key = f"kanso.autowidget-{wid}-title"
-            utils.set_property(title_prop_key, picker_label)
             refresh_prop = f"$INFO[Window(10000).Property(kanso.autowidget-{wid}-refresh)]"
             directory.add_menu_item(
-                title=f"$INFO[Window(10000).Property({title_prop_key})]",
+                title=picker_label,
                 params={
                     "mode": "path",
                     "action": act_name,
