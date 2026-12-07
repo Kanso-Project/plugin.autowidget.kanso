@@ -1,5 +1,4 @@
-Kanso AutoWidget v1.2.1
+Kanso AutoWidget v1.2.2
 ================================
-- Added per-Group "Hide Watched Items" override (Default / Enabled / Disabled) in Edit Group
-- Fixed RefreshService shutdown AttributeError when cache workers finish during updates
-- Deduplicated in-flight background cache scrapes & cleaned up negative expiry log formatting
+- Added "Show Last Refresh Time Next to Group Title" in Settings & per-Group in Edit Group
+- Displays last refresh time across My Groups, Active Widgets & Home widget headers

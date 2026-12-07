@@ -1247,3 +1247,15 @@ msgstr "Periodically check for expired active widget caches while idle and refre
 msgctxt "#30253"
 msgid "How often (in minutes) the background service checks for expired active widget caches while idle."
 msgstr "How often (in minutes) the background service checks for expired active widget caches while idle."
+
+msgctxt "#30254"
+msgid "Show Last Refresh Time Next to Group Title"
+msgstr "Show Last Refresh Time Next to Group Title"
+
+msgctxt "#30255"
+msgid "Display the last cache refresh time next to widget group titles and headers (can also be overridden per Group in Edit Group)."
+msgstr "Display the last cache refresh time next to widget group titles and headers (can also be overridden per Group in Edit Group)."
+
+msgctxt "#30256"
+msgid "{} - Updated {}"
+msgstr "{} - Updated {}"

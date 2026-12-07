@@ -199,6 +199,24 @@ def widgets_for_path(path):
     return set(cache_data.get("widgets") or [])
 
 
+def _widget_shows_refresh_time(widget_id):
+    """Return True if the widget's group resolves show_refresh_time to True."""
+    wdef = manage.get_widget_by_id(widget_id)
+    if not isinstance(wdef, dict) or not wdef:
+        return False
+    gdef = manage.get_group_by_id(wdef.get("group"))
+    if isinstance(gdef, dict):
+        override = gdef.get("show_refresh_time")
+        if isinstance(override, bool):
+            return override
+        val = str(override or "default").strip().lower()
+        if val == "true":
+            return True
+        if val == "false":
+            return False
+    return settings.get_setting_bool("widgets.show_refresh_time", default=False)
+
+
 def cache_and_update(path, widget_id, cache_data, notify=None):
     """Fetch fresh directory listing for `path` and return affected widget IDs if content changed."""
     if not path:
@@ -216,14 +234,15 @@ def cache_and_update(path, widget_id, cache_data, notify=None):
 
     group_ttl = cache_data.get("ttl_minutes")
     _, files_changed = cache_files(path, widget_id, group_ttl_minutes=group_ttl)
-    if not files_changed:
-        return []
     # Re-read history so widgets bound while this fetch was in-flight are also notified
     latest_widgets = list(widgets)
     for wid in widgets_for_path(path):
         if wid and wid not in latest_widgets:
             latest_widgets.append(wid)
-    return latest_widgets
+    if files_changed:
+        return latest_widgets
+    # Even when list items are identical, refresh widgets displaying Last Refresh Time in their title
+    return [wid for wid in latest_widgets if _widget_shows_refresh_time(wid)]
 
 
 def cache_files(path, widget_id, group_ttl_minutes=None):
@@ -367,6 +386,47 @@ def last_read(path_hash):
         return xbmcvfs.Stat(path).st_mtime()
     except Exception:
         return 0
+
+
+def get_path_last_refresh(path):
+    """Return Unix timestamp of the last successful cache write for `path` via O(1) stat."""
+    path_hash = path2hash(path)
+    if not path_hash:
+        return 0.0
+    cache_path = os.path.join(utils.get_addon_data(), f"{path_hash}.cache")
+    translated = utils.translatePath(cache_path)
+    try:
+        if os.path.exists(translated):
+            return float(os.path.getmtime(translated))
+    except OSError:
+        pass
+    try:
+        if xbmcvfs.exists(cache_path):
+            return float(xbmcvfs.Stat(cache_path).st_mtime() or 0.0)
+    except Exception:
+        pass
+    return 0.0
+
+
+def get_group_last_refresh(group_def, path_ids=None):
+    """Return the most recent cache refresh timestamp across a group's (or subset's) paths."""
+    if not isinstance(group_def, dict):
+        return 0.0
+    paths = group_def.get("paths") or []
+    allowed = set(path_ids) if path_ids is not None else None
+    latest = 0.0
+    for p in paths:
+        if not isinstance(p, dict) or p.get("hidden"):
+            continue
+        if allowed is not None and p.get("id") not in allowed:
+            continue
+        url = (p.get("file") or {}).get("file", "")
+        if not url:
+            continue
+        ts = get_path_last_refresh(url)
+        if ts > latest:
+            latest = ts
+    return latest
 
 
 def predict_update_frequency(history, min_ttl=None):

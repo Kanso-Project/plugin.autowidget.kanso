@@ -155,6 +155,7 @@ class KodiHarness:
 
         self.settings = {
             "widgets.hide_watched": "false",
+            "widgets.show_refresh_time": "false",
             "widgets.show_next": "1",
             "widgets.paged": "true",
             "widgets.hide_duplicates": "true",
@@ -338,6 +339,7 @@ class KodiHarness:
         xbmc.log = _log
         xbmc.getInfoLabel = _getInfoLabel
         xbmc.getCondVisibility = _getCondVisibility
+        xbmc.getRegion = lambda key: "%I:%M %p" if key == "time" else ""
         xbmc.executebuiltin = _executebuiltin
         xbmc.executeJSONRPC = _executeJSONRPC
         xbmc.sleep = _sleep

@@ -8,6 +8,11 @@
                     <default>false</default>
                     <control type="toggle"/>
                 </setting>
+                <setting id="widgets.show_refresh_time" type="boolean" label="30254" help="30255">
+                    <level>0</level>
+                    <default>false</default>
+                    <control type="toggle"/>
+                </setting>
                 <setting id="widgets.show_next" type="integer" label="30078" help="30202">
                     <level>0</level>
                     <default>1</default>

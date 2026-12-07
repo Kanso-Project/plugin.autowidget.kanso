@@ -1389,5 +1389,95 @@ def test_v121_service_shutdown_safety_inflight_dedup_and_ft_formatting(kodi_env)
         svc.cleanup()
 
 
+def test_v122_show_last_refresh_time_global_and_per_group(kodi_env):
+    """Global widgets.show_refresh_time & per-Group show_refresh_time display refresh timestamps."""
+    from resources.lib import edit
+    from resources.lib import manage
+    from resources.lib import menu
+    from resources.lib.common import cache
+
+    group_a = {
+        "id": "grp-rt-on",
+        "label": "Trending",
+        "type": "widget",
+        "show_refresh_time": "true",
+        "paths": [
+            {"id": "p1", "label": "This Season", "file": {"file": "plugin://ex/rt1", "filetype": "directory"}},
+        ],
+    }
+    group_b = {
+        "id": "grp-rt-off",
+        "label": "Watch History",
+        "type": "widget",
+        "show_refresh_time": "false",
+        "paths": [
+            {"id": "p2", "label": "History", "file": {"file": "plugin://ex/rt2", "filetype": "directory"}},
+        ],
+    }
+    manage.write_path(group_a)
+    manage.write_path(group_b)
+    manage.initialize(group_a, "merged", "wid-rt-merged", keep=[0])
+    manage.initialize(group_a, "static", "wid-rt-static", keep=0)
+    manage.initialize(group_b, "static", "wid-rt-off", keep=0)
+
+    cache.cache_expiry("plugin://ex/rt1", "wid-rt-merged", add={"result": {"files": [{"label": "Show 1", "type": "tvshow"}]}})
+    cache.cache_expiry("plugin://ex/rt2", "wid-rt-off", add={"result": {"files": [{"label": "Show 2", "type": "tvshow"}]}})
+
+    # Global OFF, group_a = "true" -> Trending shows "- Updated ...", Watch History does NOT
+    kodi_env.settings["widgets.show_refresh_time"] = "false"
+    kodi_env.directory_items.clear()
+    menu.my_groups_menu()
+    group_titles = [li.label for _, _, li, _ in kodi_env.directory_items]
+    assert any(t.startswith("Trending (1) - Updated ") for t in group_titles)
+    assert any(t == "Watch History (1)" for t in group_titles)
+
+    # Merged widget category, autoGroupLabel, autoLastRefresh & window property carry refresh time
+    kodi_env.directory_items.clear()
+    ok, cat, _ = menu.merged_path("grp-rt-on", "wid-rt-merged")
+    assert ok is True
+    assert cat.startswith("Trending - Updated ")
+    li = kodi_env.directory_items[0][2]
+    assert li.props["autoGroupLabel"].startswith("Trending - Updated ")
+    assert li.props.get("autoLastRefresh")
+    assert kodi_env.window_props.get("kanso.autowidget-wid-rt-merged-last_refresh") == li.props["autoLastRefresh"]
+
+    # Static widget category & autoLabel carry refresh time when enabled on group
+    kodi_env.directory_items.clear()
+    _, cat_static, _ = menu.path_menu("grp-rt-on", "static", "wid-rt-static")
+    assert cat_static.startswith("This Season - Updated ")
+    assert kodi_env.directory_items[0][2].props["autoLabel"].startswith("This Season - Updated ")
+
+    # Global ON, group_b = "false" -> group_b explicitly suppresses refresh time!
+    kodi_env.settings["widgets.show_refresh_time"] = "true"
+    kodi_env.directory_items.clear()
+    _, cat_off, _ = menu.path_menu("grp-rt-off", "static", "wid-rt-off")
+    assert cat_off == "History"
+
+    # Active Widgets shows refresh time on group_a widgets and omits it on group_b
+    kodi_env.directory_items.clear()
+    menu.active_widgets_menu()
+    aw_titles = [li.label for _, _, li, _ in kodi_env.directory_items]
+    assert any("Trending - Updated " in t for t in aw_titles)
+    assert all("Watch History - Updated " not in t for t in aw_titles)
+
+    # Edit Group exposes show_refresh_time formatted with global default and updates cleanly
+    grp_edit = manage.get_group_by_id("grp-rt-on")
+    grp_edit["show_refresh_time"] = "default"
+    opts = [str(o) for o in edit._get_options(grp_edit)]
+    assert any("show_refresh_time" in o and "Default (Enabled)" in o for o in opts)
+    kodi_env.dialog_responses["select"] = 1  # Enabled -> "true"
+    assert edit._get_value(grp_edit, "show_refresh_time") == "true"
+
+    # Unchanged cache_and_update still returns wid-rt-merged because show_refresh_time is True
+    kodi_env.jsonrpc_handler = lambda req: (
+        {"result": {"files": [{"label": "Show 1", "type": "tvshow"}]}}
+        if req.get("method") == "Files.GetDirectory"
+        else None
+    )
+    notified = cache.cache_and_update("plugin://ex/rt1", "wid-rt-merged", None)
+    assert "wid-rt-merged" in notified
+
+
+
 
 

@@ -1,3 +1,8 @@
+[B]1.2.2[/B]
+- Added global "Show Last Refresh Time Next to Group Title" toggle in Settings (widgets.show_refresh_time, default off) plus per-Group override (Default / Enabled / Disabled) in Edit Group
+- Displays the last cache refresh time next to Widget Group labels & headers across My Groups, Active Widgets, Group Menu, single widgets (PluginCategory & autoLabel), and merged widgets (PluginCategory, autoGroupLabel, autoLastRefresh, and Window(10000).Property(kanso.autowidget-{id}-last_refresh))
+- Automatically updates refresh-time headers after background cache revalidation even when upstream list items are unchanged
+
 [B]1.2.1[/B]
 - Added individual Group "Hide Watched Items" override (Default / Enabled / Disabled) in Edit Group, respected by static, cycling, and merged widgets with instant Home reload on save
 - Fixed RefreshService._flush_pending_refreshes() AttributeError ('NoneType' object has no attribute 'isPlayingVideo') during add-on update/shutdown when a cache worker finishes after cleanup()
