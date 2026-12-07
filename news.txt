@@ -1,4 +1,4 @@
-Kanso AutoWidget v1.1.1
+Kanso AutoWidget v1.1.1.omega.1
 ================================
 - Fixed unexpected "Choose Paths to Merge" popup after updates/restarts
 - Service startup & Active Widgets never auto-delete .widget files; fail-safe manual Clean
