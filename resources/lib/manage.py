@@ -260,6 +260,7 @@ def write_path(group_def, path_def=None, update=""):
             paths.append(path_def)
 
     group_def.setdefault("cache_ttl", 0)
+    group_def.setdefault("hide_watched", "default")
     group_def["version"] = settings.get_addon_info("version")
     utils.write_json(filename, group_def)
 
@@ -328,6 +329,9 @@ def find_defined_groups(_type=""):
                 changed = True
             if "cache_ttl" not in group_def:
                 group_def["cache_ttl"] = 0
+                changed = True
+            if "hide_watched" not in group_def:
+                group_def["hide_watched"] = "default"
                 changed = True
             if changed:
                 utils.write_json(path, group_def)

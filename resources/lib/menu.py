@@ -84,6 +84,20 @@ def _resolve_paged(widget_def):
     return settings.get_setting_bool("widgets.paged", default=True)
 
 
+def _resolve_hide_watched(group_def=None):
+    """Resolve Hide Watched Items (per-group override > global widgets.hide_watched setting)."""
+    if isinstance(group_def, dict):
+        override = group_def.get("hide_watched")
+        if isinstance(override, bool):
+            return override
+        val = str(override or "default").strip().lower()
+        if val == "true":
+            return True
+        if val == "false":
+            return False
+    return settings.get_setting_bool("widgets.hide_watched", default=False)
+
+
 def _resolve_page_size(widget_def):
     override = widget_def.get("page_size") if isinstance(widget_def, dict) else None
     if override is not None:
@@ -505,8 +519,10 @@ def show_path(
     num=1,
     merged=False,
     group_ttl_minutes=None,
+    group_def=None,
 ):
-    hide_watched = settings.get_setting_bool("widgets.hide_watched", default=False)
+    resolved_group = group_def if isinstance(group_def, dict) else manage.get_group_by_id(group_id)
+    hide_watched = _resolve_hide_watched(resolved_group)
     default_color = settings.get_setting_string("ui.color", default="white") or "white"
 
     widget_def = manage.get_widget_by_id(widget_id)
@@ -842,6 +858,7 @@ def path_menu(group_id, action, widget_id):
             widget_id,
             resolved_path,
             group_ttl_minutes=group_ttl,
+            group_def=group_def,
         )
         return bool(titles) or True, cat, content_type
 
@@ -1003,7 +1020,7 @@ def merged_path(group_id, widget_id):
             widget_def["path"] = resolved_ids
             manage.save_path_details(widget_def)
 
-        hide_watched = settings.get_setting_bool("widgets.hide_watched", default=False)
+        hide_watched = _resolve_hide_watched(group_def)
         show_next = _resolve_show_next(widget_def)
         hide_duplicates = settings.get_setting_bool("widgets.hide_duplicates", default=True)
         prefer_episodes = settings.get_setting_bool("widgets.prefer_episodes", default=True)

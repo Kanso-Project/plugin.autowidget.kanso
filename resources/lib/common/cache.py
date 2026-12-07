@@ -216,7 +216,14 @@ def cache_and_update(path, widget_id, cache_data, notify=None):
 
     group_ttl = cache_data.get("ttl_minutes")
     _, files_changed = cache_files(path, widget_id, group_ttl_minutes=group_ttl)
-    return widgets if files_changed else []
+    if not files_changed:
+        return []
+    # Re-read history so widgets bound while this fetch was in-flight are also notified
+    latest_widgets = list(widgets)
+    for wid in widgets_for_path(path):
+        if wid and wid not in latest_widgets:
+            latest_widgets.append(wid)
+    return latest_widgets
 
 
 def cache_files(path, widget_id, group_ttl_minutes=None):

@@ -1,3 +1,9 @@
+[B]1.2.1[/B]
+- Added individual Group "Hide Watched Items" override (Default / Enabled / Disabled) in Edit Group, respected by static, cycling, and merged widgets with instant Home reload on save
+- Fixed RefreshService._flush_pending_refreshes() AttributeError ('NoneType' object has no attribute 'isPlayingVideo') during add-on update/shutdown when a cache worker finishes after cleanup()
+- Added in-flight & 15s recent-write deduplication in RefreshService so expired paths already being fetched are never redundantly scraped twice back-to-back
+- Fixed negative cache expiry duration formatting in logs (-0:14:51 instead of -1 day, 23:45:09)
+
 [B]1.2.0[/B]
 - Fixed Home screen modal guard on static & cycling widgets (auto-initializes silently on Home instead of opening picker dialogs)
 - Fixed PVR section shortcuts to open native Kodi PVR windows (TVGuide, TVChannels, TVRecordings, TVTimers, TVSearch, Radio*) and play .pvr channels cleanly
