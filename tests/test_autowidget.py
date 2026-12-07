@@ -852,3 +852,420 @@ def test_v111_never_deletes_widgets_on_startup_or_pops_modal_on_home(kodi_env):
     assert manage.get_widget_by_id(wid) is not None
 
 
+# ---------------------------------------------------------------------------
+# 8. v1.2.0 Upstream Issue Fixes & Feature Pack Tests (All 13 Issues)
+# ---------------------------------------------------------------------------
+
+
+def test_v120_home_guard_static_and_cycling_widgets(kodi_env):
+    """#157: path_menu() on Home auto-initializes missing static/cycling widgets without modal pickers."""
+    from resources.lib import manage
+    from resources.lib import menu
+    from resources.lib.common import cache
+
+    group_def = {
+        "id": "grp-home-guard",
+        "label": "Movies",
+        "type": "widget",
+        "paths": [
+            {"id": "p1", "label": "Popular", "file": {"file": "plugin://ex/pop", "filetype": "directory"}},
+            {"id": "p2", "label": "Top Rated", "file": {"file": "plugin://ex/top", "filetype": "directory"}},
+        ],
+    }
+    manage.write_path(group_def)
+
+    def fail_modal(*args, **kwargs):
+        raise AssertionError("Modal dialog must NEVER pop on Home screen!")
+
+    kodi_env.dialog_responses["select"] = fail_modal
+    kodi_env.dialog_responses["multiselect"] = fail_modal
+    kodi_env.conditions["Window.IsVisible(home)"] = True
+    cache.cache_expiry("plugin://ex/pop", "wid-static-1", add={"result": {"files": [{"label": "Film A", "type": "movie"}]}})
+
+    # Static auto-init on Home
+    kodi_env.directory_items.clear()
+    menu.path_menu("grp-home-guard", "static", "wid-static-1")
+    w_static = manage.get_widget_by_id("wid-static-1")
+    assert w_static is not None and w_static["action"] == "static" and w_static["path"] == "p1"
+    assert [li.label for _, _, li, _ in kodi_env.directory_items] == ["Film A"]
+
+    # Cycling auto-init on Home
+    kodi_env.directory_items.clear()
+    menu.path_menu("grp-home-guard", "cycling", "wid-cycle-1")
+    w_cycle = manage.get_widget_by_id("wid-cycle-1")
+    assert w_cycle is not None and w_cycle["action"] == "next"
+    assert w_cycle["cycle_paths"] == ["p1", "p2"]
+    assert [li.label for _, _, li, _ in kodi_env.directory_items] == ["Film A"]
+
+
+def test_v120_pvr_shortcuts_and_quoted_playmedia(kodi_env):
+    """#155 & #152: PVR sections route to native PVR windows; PlayMedia quotes URLs with commas/spaces."""
+    from resources.lib import manage
+    from resources.lib import menu
+
+    group_def = {
+        "id": "grp-pvr-media",
+        "label": "Shortcuts",
+        "type": "shortcut",
+        "paths": [
+            {"id": "pvr-guide", "label": "TV Guide", "target": "shortcut", "file": {"file": "pvr://guide/tv/", "filetype": "directory"}},
+            {"id": "pvr-chans", "label": "TV Channels", "target": "shortcut", "file": {"file": "pvr://channels/tv/All channels/", "filetype": "directory"}},
+            {"id": "pvr-rec", "label": "Recordings", "target": "shortcut", "file": {"file": "pvr://recordings/tv/active/", "filetype": "directory"}},
+            {"id": "pvr-play", "label": "BBC One", "target": "shortcut", "file": {"file": "pvr://channels/tv/All/bbc1.pvr", "filetype": "file"}},
+            {"id": "radio-guide", "label": "Radio Guide", "target": "shortcut", "file": {"file": "pvr://guide/radio/", "filetype": "directory"}},
+            {
+                "id": "movie-comma",
+                "label": "Movie with Comma",
+                "target": "shortcut",
+                "content": "movies",
+                "file": {"file": "plugin://plugin.video.kanso/play?title=One, Two&id=9", "filetype": "file", "type": "movie"},
+            },
+        ],
+    }
+    manage.write_path(group_def)
+
+    expected = {
+        "pvr-guide": "ActivateWindow(TVGuide)",
+        "pvr-chans": 'ActivateWindow(TVChannels,"pvr://channels/tv/All channels/",return)',
+        "pvr-rec": 'ActivateWindow(TVRecordings,"pvr://recordings/tv/active/",return)',
+        "pvr-play": 'PlayMedia("pvr://channels/tv/All/bbc1.pvr")',
+        "radio-guide": "ActivateWindow(RadioGuide)",
+        "movie-comma": 'PlayMedia("plugin://plugin.video.kanso/play?title=One, Two&id=9")',
+    }
+    for pid, want in expected.items():
+        kodi_env.builtins.clear()
+        menu.call_path(pid)
+        assert kodi_env.builtins[-1] == want
+
+
+def test_v120_copy_path_reports_exact_copied_count_excluding_playable(kodi_env):
+    """#144: _copy_path() skips playable items and reports only the actual copied count."""
+    from resources.lib import add
+    from resources.lib import manage
+
+    group_def = {"id": "grp-clone-dest", "label": "Cloned Menu", "type": "shortcut", "paths": []}
+    manage.write_path(group_def)
+
+    def fake_rpc(req):
+        if req["method"] == "Files.GetDirectory":
+            return {
+                "result": {
+                    "files": [
+                        {"label": "Genres", "file": "plugin://ex/genres", "filetype": "directory", "type": "unknown"},
+                        {"label": "Years", "file": "plugin://ex/years", "filetype": "directory", "type": "unknown"},
+                        {"label": "Playable Movie 1", "file": "plugin://ex/m1", "filetype": "file", "type": "movie"},
+                        {"label": "Playable Episode 1", "file": "plugin://ex/e1", "filetype": "file", "type": "episode"},
+                        {"label": "Playable Song 1", "file": "plugin://ex/s1", "filetype": "file", "type": "song"},
+                    ]
+                }
+            }
+        return None
+
+    kodi_env.jsonrpc_handler = fake_rpc
+    # _group_dialog options: [0: Create New Shortcut Group, 1: Cloned Menu] -> pick index 1
+    kodi_env.dialog_responses["select"] = 1
+    kodi_env.dialog_responses["notifications"].clear()
+
+    copied = add._copy_path(
+        {"target": "shortcut", "file": {"file": "plugin://ex/menu", "filetype": "directory"}},
+        copy_type="clone",
+    )
+    assert copied == 2
+    saved = manage.get_group_by_id("grp-clone-dest")
+    assert len(saved["paths"]) == 2
+    # Notification message must say "2", NOT "5"!
+    assert any("2" in msg and "5" not in msg for _, msg, _, _ in kodi_env.dialog_responses["notifications"])
+
+
+def test_v120_sort_items_and_deterministic_seeded_random(kodi_env):
+    """#80 & #47: sort_items handles all sort modes and seeded random stays identical until seed rotates."""
+    from resources.lib import menu
+
+    sample = [
+        {"label": "[B]Zelda[/B]", "title": "Zelda", "year": 2019, "rating": 7.5, "dateadded": "2024-01-01"},
+        {"label": "Alpha", "title": "Alpha", "year": 2024, "rating": 9.1, "dateadded": "2026-05-01"},
+        {"label": "Middle", "title": "Middle", "year": 2021, "rating": 8.4, "dateadded": "2025-03-10"},
+        {"label": "Beta", "title": "Beta", "year": 2020, "rating": 6.2, "dateadded": "2023-07-01"},
+    ]
+
+    assert [i["title"] for i in menu.sort_items(sample, "title_asc")] == ["Alpha", "Beta", "Middle", "Zelda"]
+    assert [i["title"] for i in menu.sort_items(sample, "title_desc")] == ["Zelda", "Middle", "Beta", "Alpha"]
+    assert [i["title"] for i in menu.sort_items(sample, "year_desc")] == ["Alpha", "Middle", "Beta", "Zelda"]
+    assert [i["title"] for i in menu.sort_items(sample, "year_asc")] == ["Zelda", "Beta", "Middle", "Alpha"]
+    assert [i["title"] for i in menu.sort_items(sample, "rating_desc")] == ["Alpha", "Middle", "Zelda", "Beta"]
+    assert [i["title"] for i in menu.sort_items(sample, "date_desc")] == ["Alpha", "Middle", "Zelda", "Beta"]
+
+    # Deterministic seeded random: identical across repeated calls with same seed, rotates on new seed
+    big = [{"title": f"Item {i}"} for i in range(25)]
+    run1 = [i["title"] for i in menu.sort_items(big, "random", seed="wid1:100")]
+    run2 = [i["title"] for i in menu.sort_items(big, "random", seed="wid1:100")]
+    run3 = [i["title"] for i in menu.sort_items(big, "random", seed="wid1:200")]
+    assert run1 == run2
+    assert run1 != run3
+
+
+def test_v120_proactive_expiry_sweep_oldest_first_and_idle_guard(kodi_env):
+    """#135: get_expired_active_paths() returns oldest-expired active caches; service skips while playing."""
+    import time as _time
+    from resources.lib import manage
+    from resources.lib import refresh
+    from resources.lib.common import cache
+    from resources.lib.common import utils
+
+    group_def = {
+        "id": "grp-sweep",
+        "label": "Sweep",
+        "type": "widget",
+        "paths": [
+            {"id": "p1", "label": "Oldest", "file": {"file": "plugin://ex/oldest", "filetype": "directory"}},
+            {"id": "p2", "label": "NewerExpired", "file": {"file": "plugin://ex/newer", "filetype": "directory"}},
+            {"id": "p3", "label": "Fresh", "file": {"file": "plugin://ex/fresh", "filetype": "directory"}},
+        ],
+    }
+    manage.write_path(group_def)
+    manage.initialize(group_def, "merged", "wid-sweep", keep=[0, 1, 2])
+
+    now = _time.time()
+    for url, age_secs in (
+        ("plugin://ex/oldest", 7200),
+        ("plugin://ex/newer", 3600),
+        ("plugin://ex/fresh", 60),
+    ):
+        cache.cache_expiry(url, "wid-sweep", add={"result": {"files": [{"label": "X", "type": "movie"}]}})
+        h = cache.path2hash(url)
+        hp = os.path.join(utils.get_addon_data(), f"{h}.history")
+        hd = utils.read_json(hp)
+        hd["history"][-1][0] = now - age_secs
+        utils.write_json(hp, hd, compact=True)
+
+    expired = cache.get_expired_active_paths(max_items=4)
+    assert [p for _, p, _ in expired] == ["plugin://ex/oldest", "plugin://ex/newer"]
+
+    svc = refresh.RefreshService(start_loop=False)
+    try:
+        # While playing video, sweep MUST NOT queue
+        svc.player._playing = True
+        assert svc._sweep_expired_caches() == 0
+
+        # While idle, sweep enqueues the 2 expired paths
+        svc.player._playing = False
+        assert svc._sweep_expired_caches() == 2
+    finally:
+        kodi_env.abort_requested = True
+        svc.cleanup()
+
+
+def test_v120_per_widget_paging_overrides_and_local_virtual_paging(kodi_env):
+    """#45 & #133: Per-widget show_next/paged overrides & zero-network local Virtual Paging."""
+    from resources.lib import manage
+    from resources.lib import menu
+    from resources.lib import refresh
+    from resources.lib.common import cache
+
+    group_def = {
+        "id": "grp-vp",
+        "label": "Big Unpaged List",
+        "type": "widget",
+        "paths": [
+            {"id": "p1", "label": "All 75", "file": {"file": "plugin://ex/big75", "filetype": "directory"}},
+        ],
+    }
+    manage.write_path(group_def)
+    wdef = manage.initialize(group_def, "static", "wid-vp", keep=0)
+    wdef["page_size"] = 25
+    wdef["sort_by"] = "random"
+    wdef["sort_seed"] = 424242
+    wdef["show_next"] = 1
+    manage.save_path_details(wdef)
+
+    items = [{"label": f"Movie {i:02d}", "title": f"Movie {i:02d}", "type": "movie", "file": f"plugin://ex/m/{i}"} for i in range(75)]
+    cache.cache_expiry("plugin://ex/big75", "wid-vp", add={"result": {"files": items}})
+
+    # Page 0: 25 items + Next Page (virtual_next), zero Previous Page
+    kodi_env.jsonrpc_calls.clear()
+    kodi_env.directory_items.clear()
+    menu.path_menu("grp-vp", "static", "wid-vp")
+    assert len(kodi_env.directory_items) == 26
+    assert "target=virtual_next" in kodi_env.directory_items[-1][1]
+    page0_labels = [li.label for _, _, li, _ in kodi_env.directory_items[:25]]
+
+    # Advance to Page 1 via update_path("wid-vp", "virtual_next"): zero Files.GetDirectory RPC calls!
+    refresh.update_path("wid-vp", "virtual_next")
+    kodi_env.directory_items.clear()
+    menu.path_menu("grp-vp", "static", "wid-vp")
+    assert len(kodi_env.directory_items) == 27  # Previous + 25 + Next
+    assert "target=virtual_prev" in kodi_env.directory_items[0][1]
+    assert "target=virtual_next" in kodi_env.directory_items[-1][1]
+    page1_labels = [li.label for _, _, li, _ in kodi_env.directory_items[1:26]]
+    # Deterministic seeded random guarantees ZERO overlap between page 0 and page 1!
+    assert set(page0_labels).isdisjoint(set(page1_labels))
+    assert not any(c.get("method") == "Files.GetDirectory" for c in kodi_env.jsonrpc_calls)
+
+    # Per-widget show_next = 0 suppresses Next Page even when global setting is 1
+    wdef2 = manage.get_widget_by_id("wid-vp")
+    wdef2["show_next"] = 0
+    manage.save_path_details(wdef2)
+    kodi_env.directory_items.clear()
+    menu.path_menu("grp-vp", "static", "wid-vp")
+    assert not any("target=virtual_next" in u for _, u, _, _ in kodi_env.directory_items)
+
+
+def test_v120_hide_unhide_shortcuts_and_paths(kodi_env):
+    """#119: Hidden paths are excluded on Home & merged widgets, but shown with (Hidden) in Group Editor."""
+    from resources.lib import manage
+    from resources.lib import menu
+    from resources.lib.common import cache
+
+    group_def = {
+        "id": "grp-hide",
+        "label": "Mixed Group",
+        "type": "widget",
+        "paths": [
+            {"id": "p-vis", "label": "Visible List", "file": {"file": "plugin://ex/vis", "filetype": "directory"}},
+            {"id": "p-hid", "label": "Secret List", "file": {"file": "plugin://ex/hid", "filetype": "directory"}},
+        ],
+    }
+    manage.write_path(group_def)
+    assert manage.toggle_path_hidden("grp-hide", "p-hid") is True
+
+    # Home view hides p-hid completely
+    kodi_env.conditions["Window.IsMedia"] = False
+    kodi_env.conditions["Window.IsVisible(home)"] = True
+    kodi_env.directory_items.clear()
+    menu.group_menu("grp-hide")
+    home_labels = [li.label for _, _, li, _ in kodi_env.directory_items]
+    assert "Visible List" in home_labels
+    assert not any("Secret List" in lbl for lbl in home_labels)
+
+    # Group Editor (media window) shows p-hid marked (Hidden) with Unhide context item
+    kodi_env.conditions["Window.IsMedia"] = True
+    kodi_env.directory_items.clear()
+    menu.group_menu("grp-hide")
+    editor_items = {li.label: li for _, _, li, _ in kodi_env.directory_items}
+    hidden_matches = [lbl for lbl in editor_items if "Secret List" in lbl and "Hidden" in lbl]
+    assert len(hidden_matches) == 1
+    cm_labels = [lbl for lbl, _ in editor_items[hidden_matches[0]].cm]
+    assert "Unhide" in cm_labels
+
+    # Merged widget excludes hidden path items
+    kodi_env.conditions["Window.IsMedia"] = False
+    kodi_env.conditions["Window.IsVisible(home)"] = True
+    manage.initialize(manage.get_group_by_id("grp-hide"), "merged", "wid-hide-m", keep=[0, 1])
+    cache.cache_expiry("plugin://ex/vis", "wid-hide-m", add={"result": {"files": [{"label": "Public Movie", "type": "movie"}]}})
+    cache.cache_expiry("plugin://ex/hid", "wid-hide-m", add={"result": {"files": [{"label": "Hidden Movie", "type": "movie"}]}})
+    kodi_env.directory_items.clear()
+    menu.merged_path("grp-hide", "wid-hide-m")
+    assert [li.label for _, _, li, _ in kodi_env.directory_items] == ["Public Movie"]
+
+
+def test_v120_common_path_presets(kodi_env):
+    """#20: apply_path_preset() populates file, filetype, and window cleanly for Kodi/PVR/built-in presets."""
+    from resources.lib import edit
+
+    path_def = {"label": "Shortcut", "file": {"file": "", "filetype": "file"}, "window": "videos"}
+    # Find Live TV Guide preset
+    tv_guide_idx = next(i for i, p in enumerate(edit.COMMON_PATH_PRESETS) if p[0] == "Live TV Guide")
+    edit.apply_path_preset(path_def, tv_guide_idx)
+    assert path_def["file"]["file"] == "pvr://guide/tv/"
+    assert path_def["file"]["filetype"] == "directory"
+    assert path_def["window"] == "tvguide"
+
+    # Find Update Video Library built-in preset
+    upd_idx = next(i for i, p in enumerate(edit.COMMON_PATH_PRESETS) if p[0] == "Update Video Library")
+    edit.apply_path_preset(path_def, upd_idx)
+    assert path_def["file"]["file"] == "UpdateLibrary(video)"
+    assert path_def["file"]["filetype"] == "file"
+
+
+def test_v120_shortcut_subgroups_and_cycle_protection(kodi_env):
+    """#156/#158/#28: Subgroups render as navigable folders and BFS guard rejects direct & indirect cycles."""
+    from resources.lib import add
+    from resources.lib import manage
+    from resources.lib import menu
+
+    for gid, lbl in (("grp-a", "Root Shortcuts"), ("grp-b", "Child Shortcuts"), ("grp-c", "Grandchild")):
+        manage.write_path({"id": gid, "label": lbl, "type": "shortcut", "paths": []})
+
+    # Link A -> B and B -> C
+    assert add.link_subgroup("grp-a", "grp-b") is not None
+    assert add.link_subgroup("grp-b", "grp-c") is not None
+
+    # Direct cycle (A -> A) and indirect cycle (C -> A) MUST be rejected!
+    assert manage.would_create_cycle("grp-a", "grp-a") is True
+    assert manage.would_create_cycle("grp-c", "grp-a") is True
+    assert add.link_subgroup("grp-c", "grp-a") is None
+
+    # Rendering grp-a exposes Child Shortcuts as isFolder=True navigating to mode=group&group=grp-b
+    kodi_env.conditions["Window.IsMedia"] = True
+    kodi_env.directory_items.clear()
+    menu.group_menu("grp-a")
+    sub_items = [item for item in kodi_env.directory_items if "mode=group&group=grp-b" in item[1]]
+    assert len(sub_items) == 1
+    assert sub_items[0][3] is True  # isFolder=True
+    assert any("action=add_subgroup" in u for _, u, _, _ in kodi_env.directory_items)
+
+
+def test_v120_auto_sync_exploded_group_preserves_custom_edits(kodi_env):
+    """#34: sync_exploded_group() adds new folders, removes gone synced folders, keeps edits & manual paths."""
+    from resources.lib import manage
+    from resources.lib import refresh
+
+    group_def = {
+        "id": "grp-exploded",
+        "label": "Genres",
+        "type": "widget",
+        "source_path": "plugin://plugin.video.kanso/genres",
+        "synced": True,
+        "paths": [
+            {
+                "id": "p-action",
+                "label": "My Custom Action Label",
+                "_synced": True,
+                "file": {"file": "plugin://plugin.video.kanso/genres/action", "filetype": "directory", "art": {"icon": "custom.png"}},
+            },
+            {
+                "id": "p-removed",
+                "label": "Old Genre",
+                "_synced": True,
+                "file": {"file": "plugin://plugin.video.kanso/genres/old", "filetype": "directory"},
+            },
+            {
+                "id": "p-manual",
+                "label": "Manually Added",
+                "file": {"file": "plugin://plugin.video.kanso/my_favorites", "filetype": "directory"},
+            },
+        ],
+    }
+    manage.write_path(group_def)
+
+    def fake_rpc(req):
+        if req["method"] == "Files.GetDirectory":
+            return {
+                "result": {
+                    "files": [
+                        {"label": "Action", "file": "plugin://plugin.video.kanso/genres/action", "filetype": "directory"},
+                        {"label": "Sci-Fi", "file": "plugin://plugin.video.kanso/genres/scifi", "filetype": "directory"},
+                    ]
+                }
+            }
+        return None
+
+    kodi_env.jsonrpc_handler = fake_rpc
+    added, removed = refresh.sync_exploded_group("grp-exploded")
+    assert (added, removed) == (1, 1)
+
+    updated = manage.get_group_by_id("grp-exploded")
+    by_url = {p["file"]["file"]: p for p in updated["paths"]}
+    # Existing edited path kept its custom label & art!
+    assert by_url["plugin://plugin.video.kanso/genres/action"]["label"] == "My Custom Action Label"
+    assert by_url["plugin://plugin.video.kanso/genres/action"]["file"]["art"]["icon"] == "custom.png"
+    # New upstream folder was added with _synced=True
+    assert "plugin://plugin.video.kanso/genres/scifi" in by_url
+    assert by_url["plugin://plugin.video.kanso/genres/scifi"]["_synced"] is True
+    # Disappeared synced folder was removed
+    assert "plugin://plugin.video.kanso/genres/old" not in by_url
+    # User's manual path was untouched
+    assert "plugin://plugin.video.kanso/my_favorites" in by_url
+
+
+

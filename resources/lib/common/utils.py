@@ -88,6 +88,16 @@ windows = {
     "music": ["audio", "music"],
     "pictures": ["image", "picture"],
     "videos": ["video", "videos"],
+    "tvguide": ["pvr://guide/tv"],
+    "radioguide": ["pvr://guide/radio"],
+    "tvchannels": ["pvr://channels/tv"],
+    "radiochannels": ["pvr://channels/radio"],
+    "tvrecordings": ["pvr://recordings/tv"],
+    "radiorecordings": ["pvr://recordings/radio"],
+    "tvtimers": ["pvr://timers/tv"],
+    "radiotimers": ["pvr://timers/radio"],
+    "tvsearch": ["pvr://search/tv"],
+    "radiosearch": ["pvr://search/radio"],
 }
 
 art_types = [

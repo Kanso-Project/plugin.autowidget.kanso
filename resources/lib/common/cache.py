@@ -420,6 +420,56 @@ def get_cache_stats():
     }
 
 
+def get_expired_active_paths(max_items=4):
+    """Return expired (path_hash, path, widget_id) entries for active widgets, oldest-expired first."""
+    active_wids = {
+        w.get("id") for w in manage.find_defined_widgets() if isinstance(w, dict) and w.get("id")
+    }
+    if not active_wids:
+        return []
+
+    addon_data = utils.get_addon_data()
+    try:
+        files = xbmcvfs.listdir(addon_data)[1]
+    except Exception:
+        return []
+
+    now = time.time()
+    expired = []
+    for fn in files:
+        if not fn.endswith(".history") or fn == "cache.history":
+            continue
+        hist_path = os.path.join(addon_data, fn)
+        path_hash = os.path.splitext(fn)[0]
+        hist_data = utils.read_json(hist_path, default={})
+        if not isinstance(hist_data, dict):
+            continue
+        path = str(hist_data.get("path") or "")
+        history = hist_data.get("history") or []
+        if not path or not history or "page=" in path:
+            continue
+        matched_wid = None
+        for wid in hist_data.get("widgets") or []:
+            if wid in active_wids:
+                matched_wid = wid
+                break
+        if not matched_wid:
+            continue
+        try:
+            last_ts = float(history[-1][0])
+        except (ValueError, TypeError, IndexError):
+            continue
+        effective_ttl = get_effective_ttl_seconds(hist_data.get("ttl_minutes"))
+        expiry = last_ts + predict_update_frequency(history, min_ttl=effective_ttl)
+        if expiry <= now:
+            expired.append((expiry, path_hash, path, matched_wid))
+
+    expired.sort(key=lambda entry: entry[0])
+    limit = int(max_items or 0)
+    sliced = expired[:limit] if limit > 0 else expired
+    return [(h, p, wid) for _, h, p, wid in sliced]
+
+
 def prune_orphan_caches(active_widget_ids, max_age_days=7):
     """Remove orphaned .cache/.history files whose widgets no longer exist and are stale."""
     addon_data = utils.get_addon_data()

@@ -17,6 +17,134 @@ from resources.lib.common import utils
 
 _PAGE_REGEX_CACHE = {}
 _MERGE_ORDER_MAP = {0: "interleaved", 1: "sequential", 2: "random"}
+SORT_OPTIONS = (
+    "default",
+    "title_asc",
+    "title_desc",
+    "year_desc",
+    "year_asc",
+    "rating_desc",
+    "date_desc",
+    "random",
+)
+
+
+def _safe_int(val, default=0):
+    try:
+        return int(str(val).replace(",", "").strip())
+    except (ValueError, TypeError):
+        return default
+
+
+def _safe_float(val, default=0.0):
+    try:
+        return float(str(val).replace(",", "").strip())
+    except (ValueError, TypeError):
+        return default
+
+
+def _quote_builtin_arg(value):
+    escaped = str(value or "").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _widget_sort_seed(widget_id, widget_def):
+    seed_val = widget_def.get("sort_seed", 0) if isinstance(widget_def, dict) else 0
+    return f"{widget_id}:{seed_val}"
+
+
+def _resolve_sort_by(widget_def, widget_path=None):
+    w_sort = str((widget_def or {}).get("sort_by") or "default").strip().lower()
+    if w_sort in SORT_OPTIONS and w_sort != "default":
+        return w_sort
+    p_sort = str((widget_path or {}).get("sort_by") or "default").strip().lower()
+    if p_sort in SORT_OPTIONS and p_sort != "default":
+        return p_sort
+    return "default"
+
+
+def _resolve_show_next(widget_def):
+    override = widget_def.get("show_next") if isinstance(widget_def, dict) else None
+    if override is not None:
+        try:
+            ov = int(override)
+            if ov in (0, 1, 2):
+                return ov
+        except (ValueError, TypeError):
+            pass
+    return settings.get_setting_int("widgets.show_next", default=1)
+
+
+def _resolve_paged(widget_def):
+    override = str((widget_def or {}).get("paged") or "default").strip().lower()
+    if override == "true":
+        return True
+    if override == "false":
+        return False
+    return settings.get_setting_bool("widgets.paged", default=True)
+
+
+def _resolve_page_size(widget_def):
+    override = widget_def.get("page_size") if isinstance(widget_def, dict) else None
+    if override is not None:
+        try:
+            ov = int(override)
+            if ov >= 0:
+                return ov
+        except (ValueError, TypeError):
+            pass
+    return max(0, settings.get_setting_int("widgets.virtual_page_size", default=0))
+
+
+def sort_items(items, sort_by="default", seed=None, item_getter=None):
+    """Sort list items deterministically (seeded random stays stable across page navigation)."""
+    mode = str(sort_by or "default").strip().lower()
+    if not items or mode not in SORT_OPTIONS or mode == "default":
+        return list(items)
+
+    result = list(items)
+    getter = item_getter or (lambda x: x)
+
+    if mode == "random":
+        rng = random.Random(seed) if seed is not None else random.Random()
+        rng.shuffle(result)
+        return result
+    if mode == "title_asc":
+        result.sort(
+            key=lambda x: utils.strip_formatting(
+                getter(x).get("sorttitle") or getter(x).get("title") or getter(x).get("label") or ""
+            ).lower()
+        )
+        return result
+    if mode == "title_desc":
+        result.sort(
+            key=lambda x: utils.strip_formatting(
+                getter(x).get("sorttitle") or getter(x).get("title") or getter(x).get("label") or ""
+            ).lower(),
+            reverse=True,
+        )
+        return result
+    if mode == "year_desc":
+        result.sort(key=lambda x: _safe_int(getter(x).get("year"), 0), reverse=True)
+        return result
+    if mode == "year_asc":
+        result.sort(key=lambda x: _safe_int(getter(x).get("year"), 9999))
+        return result
+    if mode == "rating_desc":
+        result.sort(key=lambda x: _safe_float(getter(x).get("rating"), 0.0), reverse=True)
+        return result
+    if mode == "date_desc":
+        result.sort(
+            key=lambda x: str(
+                getter(x).get("dateadded")
+                or getter(x).get("premiered")
+                or getter(x).get("firstaired")
+                or ""
+            ),
+            reverse=True,
+        )
+        return result
+    return result
 
 
 def _plugin_prefix():
@@ -105,27 +233,63 @@ def group_menu(group_id):
 
     if paths:
         utils.log(f"Showing {group_type} group: {group_name}", "debug")
-        cm = []
         default_art = utils.get_art("folder-shortcut" if group_type == "shortcut" else "folder-sync")
+        rendered_any = False
 
         for idx, path_def in enumerate(paths):
+            is_hidden = bool(path_def.get("hidden", False))
+            if is_hidden and _window == "home":
+                continue
+
+            cm = []
             if _window == "media":
                 cm = _create_path_context_items(
-                    group_id, path_def["id"], idx, len(paths), group_type
+                    group_id, path_def["id"], idx, len(paths), group_type, is_hidden=is_hidden
                 )
             file_info = path_def.get("file") or {}
-            directory.add_menu_item(
-                title=str(path_def.get("label") or ""),
-                params={"mode": "path", "group": group_id, "path_id": path_def["id"]},
-                info=file_info,
-                art=file_info.get("art", default_art),
-                cm=cm,
-                isFolder=False,
-                props={"autoGroup": group_id},
+            raw_label = str(path_def.get("label") or "")
+            display_title = (
+                f"{raw_label} [COLOR firebrick]({utils.get_string(30195)})[/COLOR]"
+                if is_hidden
+                else raw_label
             )
 
-        if _window != "home":
-            _create_action_items(group_def, _id)
+            if path_def.get("target") == "subgroup":
+                sub_id = str(path_def.get("subgroup_id") or "")
+                sub_group = manage.get_group_by_id(sub_id)
+                sub_art = (
+                    file_info.get("art")
+                    or (sub_group.get("art") if isinstance(sub_group, dict) else None)
+                    or utils.get_art("folder-shortcut")
+                )
+                directory.add_menu_item(
+                    title=display_title,
+                    params={"mode": "group", "group": sub_id},
+                    info=file_info,
+                    art=sub_art,
+                    cm=cm,
+                    isFolder=True,
+                    props={"autoGroup": group_id},
+                )
+            else:
+                directory.add_menu_item(
+                    title=display_title,
+                    params={"mode": "path", "group": group_id, "path_id": path_def["id"]},
+                    info=file_info,
+                    art=file_info.get("art", default_art),
+                    cm=cm,
+                    isFolder=False,
+                    props={"autoGroup": group_id},
+                )
+            rendered_any = True
+
+        if not rendered_any:
+            directory.add_menu_item(
+                title=30018,
+                art=utils.get_art("alert"),
+                isFolder=False,
+                props={"specialsort": "bottom"},
+            )
     else:
         directory.add_menu_item(
             title=30018,
@@ -133,6 +297,9 @@ def group_menu(group_id):
             isFolder=False,
             props={"specialsort": "bottom"},
         )
+
+    if _window != "home" and (paths or group_type == "shortcut"):
+        _create_action_items(group_def, _id)
 
     return True, group_name, content
 
@@ -340,13 +507,16 @@ def show_path(
     group_ttl_minutes=None,
 ):
     hide_watched = settings.get_setting_bool("widgets.hide_watched", default=False)
-    show_next = settings.get_setting_int("widgets.show_next", default=1)
-    paged_widgets = settings.get_setting_bool("widgets.paged", default=True)
     default_color = settings.get_setting_string("ui.color", default="white") or "white"
 
     widget_def = manage.get_widget_by_id(widget_id)
     if not widget_def or not isinstance(widget_path, dict):
         return (titles or []), utils.ADDON_NAME, None
+
+    show_next = _resolve_show_next(widget_def)
+    paged_widgets = _resolve_paged(widget_def)
+    page_size = _resolve_page_size(widget_def)
+    sort_by = _resolve_sort_by(widget_def, widget_path)
 
     content = widget_path.get("content")
     action = widget_def.get("action", "")
@@ -381,63 +551,157 @@ def show_path(
     for existing in titles:
         tracker.is_duplicate(existing)
 
+    real_items = []
+    native_next_item = None
     for pos, file_item in enumerate(files):
-        properties = {
+        if not isinstance(file_item, dict):
+            continue
+        is_folder = file_item.get("filetype") == "directory"
+        next_item = pos == len(files) - 1 and is_folder and _is_page_item(file_item.get("label", ""))
+        prev_item = pos == 0 and is_folder and _is_page_item(file_item.get("label", ""), next=False)
+
+        if (prev_item and stack) or (next_item and show_next == 0):
+            continue
+        if next_item:
+            native_next_item = file_item
+            continue
+        if (hide_watched and int(file_item.get("playcount") or 0) > 0) or tracker.is_duplicate(file_item):
+            continue
+        real_items.append(file_item)
+
+    is_holding_only = len(real_items) == 1 and bool(real_items[0].get("_holding"))
+    if real_items and not is_holding_only and sort_by != "default":
+        real_items = sort_items(
+            real_items,
+            sort_by=sort_by,
+            seed=_widget_sort_seed(widget_id, widget_def),
+        )
+
+    def _base_props():
+        return {
             "autoLabel": path_label,
             "autoID": widget_id,
             "autoAction": action,
             "autoCache": path_hash,
             "autoGroup": group_id,
         }
-        next_item = False
-        prev_item = False
-        is_folder = file_item.get("filetype") == "directory"
 
-        if pos == len(files) - 1 and is_folder:
-            next_item = _is_page_item(file_item.get("label", ""))
-        elif pos == 0 and is_folder:
-            prev_item = _is_page_item(file_item.get("label", ""), next=False)
+    # Local Virtual Paging (#133) for unpaged lists when page_size > 0
+    use_virtual_paging = (
+        page_size > 0
+        and not merged
+        and not stack
+        and native_next_item is None
+        and not is_holding_only
+        and len(real_items) > page_size
+    )
 
-        if (prev_item and stack) or (next_item and show_next == 0):
-            continue
-        if next_item and show_next > 0:
-            label = utils.get_string(30132)
-            properties["specialsort"] = "bottom"
+    if use_virtual_paging:
+        total_pages = (len(real_items) + page_size - 1) // page_size
+        vpage = max(0, min(int(widget_def.get("virtual_page", 0) or 0), total_pages - 1))
+        start = vpage * page_size
+        page_slice = real_items[start : start + page_size]
 
-            if num > 1:
-                if show_next == 1:
-                    continue
-                label = f"{label} - {path_label}"
-
-            update_params = {
-                "mode": "path",
-                "action": "update",
-                "id": widget_id,
-                "path": file_item.get("file", ""),
-                "target": "next",
-            }
+        if vpage > 0:
+            prev_props = _base_props()
+            prev_props["specialsort"] = "top"
             directory.add_menu_item(
-                title=label,
-                params=update_params if paged_widgets and not merged else None,
-                path=file_item.get("file", "") if not paged_widgets or merged else None,
-                art=utils.get_art("next_page", color),
-                info=file_item,
-                isFolder=not paged_widgets or merged,
-                props=properties,
+                title=utils.get_string(30134),
+                params={
+                    "mode": "path",
+                    "action": "update",
+                    "id": widget_id,
+                    "path": "",
+                    "target": "virtual_prev",
+                },
+                art=utils.get_art("back", color),
+                isFolder=False,
+                props=prev_props,
             )
-            cache.cache_expiry(
-                file_item.get("file", ""),
-                widget_id,
-                group_ttl_minutes=group_ttl_minutes,
-            )
-        else:
-            if (hide_watched and int(file_item.get("playcount") or 0) > 0) or tracker.is_duplicate(file_item):
-                continue
 
-            _render_file_item(file_item, path, properties)
+        for file_item in page_slice:
+            _render_file_item(file_item, path, _base_props())
             titles.append(file_item)
 
+        if start + page_size < len(real_items) and show_next > 0:
+            next_props = _base_props()
+            next_props["specialsort"] = "bottom"
+            directory.add_menu_item(
+                title=utils.get_string(30132),
+                params={
+                    "mode": "path",
+                    "action": "update",
+                    "id": widget_id,
+                    "path": "",
+                    "target": "virtual_next",
+                },
+                art=utils.get_art("next_page", color),
+                isFolder=False,
+                props=next_props,
+            )
+    else:
+        for file_item in real_items:
+            _render_file_item(file_item, path, _base_props())
+            titles.append(file_item)
+
+        if native_next_item and show_next > 0:
+            if not (num > 1 and show_next == 1):
+                properties = _base_props()
+                properties["specialsort"] = "bottom"
+                label = utils.get_string(30132)
+                if num > 1:
+                    label = f"{label} - {path_label}"
+
+                update_params = {
+                    "mode": "path",
+                    "action": "update",
+                    "id": widget_id,
+                    "path": native_next_item.get("file", ""),
+                    "target": "next",
+                }
+                directory.add_menu_item(
+                    title=label,
+                    params=update_params if paged_widgets and not merged else None,
+                    path=native_next_item.get("file", "") if not paged_widgets or merged else None,
+                    art=utils.get_art("next_page", color),
+                    info=native_next_item,
+                    isFolder=not paged_widgets or merged,
+                    props=properties,
+                )
+                cache.cache_expiry(
+                    native_next_item.get("file", ""),
+                    widget_id,
+                    group_ttl_minutes=group_ttl_minutes,
+                )
+
     return titles, path_label, content
+
+
+def _resolve_pvr_action(raw_file, filetype=""):
+    """Map Kodi pvr:// section paths to native PVR windows and playable .pvr channels to PlayMedia."""
+    lower = str(raw_file or "").strip().lower()
+    if not lower.startswith("pvr://"):
+        return ""
+    escaped = _quote_builtin_arg(raw_file)
+    if lower.endswith(".pvr") or (filetype == "file" and lower.startswith("pvr://channels/")):
+        return f"PlayMedia({escaped})"
+    is_radio = "/radio" in lower
+    if lower.startswith("pvr://guide"):
+        return f"ActivateWindow({'RadioGuide' if is_radio else 'TVGuide'})"
+    if lower.startswith("pvr://channels"):
+        win = "RadioChannels" if is_radio else "TVChannels"
+        return f"ActivateWindow({win},{escaped},return)"
+    if lower.startswith("pvr://recordings"):
+        win = "RadioRecordings" if is_radio else "TVRecordings"
+        return f"ActivateWindow({win},{escaped},return)"
+    if lower.startswith("pvr://timers"):
+        win = "RadioTimers" if is_radio else "TVTimers"
+        return f"ActivateWindow({win},{escaped},return)"
+    if lower.startswith("pvr://search"):
+        return f"ActivateWindow({'RadioSearch' if is_radio else 'TVSearch'})"
+    if filetype == "file":
+        return f"PlayMedia({escaped})"
+    return f"ActivateWindow({'RadioChannels' if is_radio else 'TVChannels'},{escaped},return)"
 
 
 def call_path(path_id):
@@ -449,6 +713,7 @@ def call_path(path_id):
     final_path = ""
     file_dict = path_def.get("file") or {}
     raw_file = str(file_dict.get("file") or "")
+    filetype = str(file_dict.get("filetype") or "")
     target = path_def.get("target")
     content = path_def.get("content")
 
@@ -460,24 +725,26 @@ def call_path(path_id):
             .split("/")[0]
         )
         final_path = f"Addon.OpenSettings({addon_target})"
-    elif target == "shortcut" and file_dict.get("filetype") == "file" and content != "addons":
+    elif raw_file.lower().startswith("pvr://"):
+        final_path = _resolve_pvr_action(raw_file, filetype)
+    elif target == "shortcut" and filetype == "file" and content != "addons":
         if raw_file == "addons://install/":
             final_path = "InstallFromZip"
+        elif all(i in raw_file for i in ("(", ")")) and "://" not in raw_file:
+            final_path = raw_file
         elif not content or content == "files":
             if raw_file.startswith("androidapp://sources/apps/"):
                 pkg = raw_file.replace("androidapp://sources/apps/", "")
                 final_path = f"StartAndroidActivity({pkg})"
-            elif raw_file.startswith("pvr://") or file_dict.get("type") in (
+            elif file_dict.get("type") in (
                 "video", "movie", "episode", "musicvideo", "music", "song"
             ):
-                final_path = f'PlayMedia("{raw_file}")'
+                final_path = f"PlayMedia({_quote_builtin_arg(raw_file)})"
             else:
                 final_path = f"RunPlugin({raw_file})"
-        elif all(i in raw_file for i in ("(", ")")) and "://" not in raw_file:
-            final_path = raw_file
         else:
-            final_path = f"PlayMedia({raw_file})"
-    elif target == "widget" or file_dict.get("filetype") == "directory" or content == "addons":
+            final_path = f"PlayMedia({_quote_builtin_arg(raw_file)})"
+    elif target == "widget" or filetype == "directory" or content == "addons":
         window = path_def.get("window", "Videos")
         final_path = f"ActivateWindow({window},{raw_file},return)"
 
@@ -487,6 +754,7 @@ def call_path(path_id):
 
 
 def path_menu(group_id, action, widget_id):
+    _window = utils.get_active_window()
     group_def = manage.get_group_by_id(group_id)
     if not group_def:
         directory.add_menu_item(
@@ -500,35 +768,54 @@ def path_menu(group_id, action, widget_id):
     group_name = str(group_def.get("label") or "")
     group_ttl = group_def.get("cache_ttl", 0)
     paths = group_def.get("paths", [])
-    if not paths:
+    visible_pairs = [
+        (idx, p) for idx, p in enumerate(paths) if isinstance(p, dict) and not p.get("hidden")
+    ]
+    if not visible_pairs:
         directory.add_menu_item(title=30018, art=utils.get_art("alert"), isFolder=True)
         return True, group_name, None
 
     widget_def = manage.get_widget_by_id(widget_id, group_id)
     if not widget_def:
+        visible_indices = [idx for idx, _ in visible_pairs]
+        visible_paths = [p for _, p in visible_pairs]
         if action == "static":
-            idx = manage.choose_paths(
-                utils.get_string(30087), paths, indices=True, single=True
-            )
-            if idx == -1:
-                return True, utils.ADDON_NAME, None
-            widget_def = manage.initialize(group_def, action, widget_id, keep=idx)
-        elif action == "cycling":
-            dialog = xbmcgui.Dialog()
-            try:
-                idx = dialog.select(
-                    utils.get_string(30058),
-                    [utils.get_string(30056), utils.get_string(30057)],
+            if _window == "home":
+                # Never pop a modal picker on Home screen (#157)
+                keep_idx = visible_indices[0]
+            else:
+                sel = manage.choose_paths(
+                    utils.get_string(30087), visible_paths, indices=True, single=True
                 )
-            finally:
-                del dialog
-            if idx == -1:
-                return True, utils.ADDON_NAME, None
-            _action = "random" if idx == 0 else "next"
-            cycle_paths = manage.choose_paths(
-                utils.get_string(30122), paths, threshold=-1, indices=True
-            )
-            widget_def = manage.initialize(group_def, _action, widget_id, keep=cycle_paths)
+                if sel == -1:
+                    return True, utils.ADDON_NAME, None
+                keep_idx = visible_indices[sel]
+            widget_def = manage.initialize(group_def, action, widget_id, keep=keep_idx)
+        elif action == "cycling":
+            if _window == "home":
+                # Never pop a modal picker on Home screen (#157)
+                widget_def = manage.initialize(
+                    group_def, "next", widget_id, keep=visible_indices
+                )
+            else:
+                dialog = xbmcgui.Dialog()
+                try:
+                    idx = dialog.select(
+                        utils.get_string(30058),
+                        [utils.get_string(30056), utils.get_string(30057)],
+                    )
+                finally:
+                    del dialog
+                if idx == -1:
+                    return True, utils.ADDON_NAME, None
+                _action = "random" if idx == 0 else "next"
+                selected_vis = manage.choose_paths(
+                    utils.get_string(30122), visible_paths, threshold=-1, indices=True
+                )
+                cycle_indices = [
+                    visible_indices[i] for i in selected_vis if 0 <= i < len(visible_indices)
+                ]
+                widget_def = manage.initialize(group_def, _action, widget_id, keep=cycle_indices)
 
     if widget_def:
         widget_path = widget_def.get("path", "")
@@ -537,10 +824,15 @@ def path_menu(group_id, action, widget_id):
             widget_def["path"] = widget_path
             manage.save_path_details(widget_def)
 
-        path_map = {p.get("id"): p for p in paths if isinstance(p, dict)}
+        path_map = {p.get("id"): p for _, p in visible_pairs}
         resolved_path = path_map.get(widget_path)
         if not isinstance(resolved_path, dict):
-            return show_error(widget_id)
+            # If the previously selected path was hidden, fall back to the first visible path
+            all_ids = {p.get("id") for p in paths if isinstance(p, dict)}
+            if widget_path in all_ids:
+                resolved_path = visible_pairs[0][1]
+            else:
+                return show_error(widget_id)
 
         _label = str(resolved_path.get("label") or "")
         utils.log(f"Showing widget {widget_id}", "debug")
@@ -584,6 +876,7 @@ def merge_path_candidates(
     hide_watched=False,
     hide_duplicates=True,
     prefer_episodes=True,
+    seed=None,
 ):
     """Deduplicate FIRST across lists, then select top unique items evenly up to `limit`."""
     cleaned_lists = []
@@ -653,7 +946,8 @@ def merge_path_candidates(
         selected = [item for bucket in per_list_selected for item in bucket]
     elif merge_order == "random":
         selected = list(interleaved_selected)
-        random.shuffle(selected)
+        rng = random.Random(seed) if seed is not None else random.Random()
+        rng.shuffle(selected)
     else:
         selected = interleaved_selected
 
@@ -669,7 +963,10 @@ def merged_path(group_id, widget_id):
     group_name = str(group_def.get("label") or "")
     group_ttl = group_def.get("cache_ttl", 0)
     all_paths = group_def.get("paths", [])
-    if not all_paths:
+    visible_pairs = [
+        (idx, p) for idx, p in enumerate(all_paths) if isinstance(p, dict) and not p.get("hidden")
+    ]
+    if not visible_pairs:
         directory.add_menu_item(title=30018, art=utils.get_art("alert"), isFolder=False)
         return True, group_name, None
 
@@ -677,12 +974,15 @@ def merged_path(group_id, widget_id):
     if widget_def and _window != "dialog":
         selected_path_ids = widget_def.get("path", [])
     elif not widget_def:
+        visible_indices = [idx for idx, _ in visible_pairs]
+        visible_paths = [p for _, p in visible_pairs]
         if _window == "home":
-            # Never hijack Home screen with a modal picker; auto-initialize with all group paths
-            idxs = list(range(len(all_paths)))
+            # Never hijack Home screen with a modal picker; auto-initialize with visible group paths
+            idxs = visible_indices
         else:
-            # Preselect all paths cleanly during widget creation in Skin Settings / dialogs
-            idxs = manage.choose_paths(utils.get_string(30088), all_paths, threshold=None)
+            # Preselect all visible paths cleanly during widget creation in Skin Settings / dialogs
+            sel = manage.choose_paths(utils.get_string(30088), visible_paths, threshold=None)
+            idxs = [visible_indices[i] for i in sel if 0 <= i < len(visible_indices)]
         if idxs:
             widget_def = manage.initialize(group_def, "merged", widget_id, keep=idxs)
             selected_path_ids = widget_def.get("path", [])
@@ -692,7 +992,7 @@ def merged_path(group_id, widget_id):
         selected_path_ids = widget_def.get("path", [])
 
     if widget_def and selected_path_ids:
-        path_map = {p.get("id"): p for p in all_paths if isinstance(p, dict)}
+        path_map = {p.get("id"): p for _, p in visible_pairs}
         migrated_ids = False
         resolved_ids = list(selected_path_ids)
         for idx, p in enumerate(resolved_ids):
@@ -704,12 +1004,14 @@ def merged_path(group_id, widget_id):
             manage.save_path_details(widget_def)
 
         hide_watched = settings.get_setting_bool("widgets.hide_watched", default=False)
-        show_next = settings.get_setting_int("widgets.show_next", default=1)
+        show_next = _resolve_show_next(widget_def)
         hide_duplicates = settings.get_setting_bool("widgets.hide_duplicates", default=True)
         prefer_episodes = settings.get_setting_bool("widgets.prefer_episodes", default=True)
         default_color = settings.get_setting_string("ui.color", default="white") or "white"
         merge_order = _resolve_merge_order(widget_def)
         merged_limit = _resolve_merged_limit(widget_def)
+        sort_by = _resolve_sort_by(widget_def)
+        sort_seed = _widget_sort_seed(widget_id, widget_def)
 
         path_entries = []
         content_votes = []
@@ -743,7 +1045,16 @@ def merged_path(group_id, widget_id):
             hide_watched=hide_watched,
             hide_duplicates=hide_duplicates,
             prefer_episodes=prefer_episodes,
+            seed=sort_seed,
         )
+
+        if selected and sort_by != "default":
+            selected = sort_items(
+                selected,
+                sort_by=sort_by,
+                seed=sort_seed,
+                item_getter=lambda pair: pair[1],
+            )
 
         if selected:
             for entry, file_item in selected:
@@ -826,7 +1137,7 @@ def _create_group_context_items(group_id, target, idx, length):
     ]
 
 
-def _create_path_context_items(group_id, path_id, idx, length, target):
+def _create_path_context_items(group_id, path_id, idx, length, target, is_hidden=False):
     plugin_base = _plugin_prefix()
     if target not in ("shortcut", "widget"):
         main_action = utils.get_string(30047)
@@ -837,6 +1148,10 @@ def _create_path_context_items(group_id, path_id, idx, length, target):
         (
             main_action,
             f"RunPlugin({plugin_base}?mode=manage&action=edit_path&group={group_id}&path_id={path_id})",
+        ),
+        (
+            utils.get_string(30194) if is_hidden else utils.get_string(30193),
+            f"RunPlugin({plugin_base}?mode=manage&action=toggle_hide&group={group_id}&path_id={path_id})",
         ),
         (
             utils.get_string(30014) if idx > 0 else utils.get_string(30086),
@@ -896,6 +1211,18 @@ def _create_action_items(group_def, _id):
             },
             art=utils.get_art("merge"),
             isFolder=True,
+            props=props,
+        )
+    elif group_type == "shortcut":
+        directory.add_menu_item(
+            title=30196,
+            params={
+                "mode": "manage",
+                "action": "add_subgroup",
+                "group": group_id,
+            },
+            art=utils.get_art("folder-shortcut"),
+            isFolder=False,
             props=props,
         )
 

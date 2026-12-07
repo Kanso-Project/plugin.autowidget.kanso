@@ -63,6 +63,10 @@ def dispatch(_handle, _params):
         elif action == "copy":
             if group and target:
                 add.copy_group(group, target)
+        elif action == "toggle_hide" and group and path_id:
+            manage.toggle_path_hidden(group, path_id)
+        elif action == "add_subgroup" and group:
+            add.add_subgroup(group)
     elif mode == "group":
         if not group:
             is_dir, category, is_type = menu.my_groups_menu()

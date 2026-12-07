@@ -212,6 +212,8 @@ class RefreshService(xbmc.Monitor):
         self.refresh_duration = 2.0
         self.refresh_notification = 1
         self.refresh_sound = False
+        self.sweep_enabled = True
+        self.sweep_minutes = 5
 
         self._refresh_lock = threading.Lock()
         self._pending_refresh_widgets = set()
@@ -249,15 +251,17 @@ class RefreshService(xbmc.Monitor):
         self.refresh_duration = max(0.25, settings.get_setting_float("service.refresh_duration", default=2.0))
         self.refresh_notification = settings.get_setting_int("service.refresh_notification", default=1)
         self.refresh_sound = settings.get_setting_bool("service.refresh_sound", default=False)
+        self.sweep_enabled = settings.get_setting_bool("cache.background_sweep_enabled", default=True)
+        self.sweep_minutes = max(5, settings.get_setting_int("cache.background_sweep_minutes", default=5))
         utils.refresh_debug_logging()
         utils.update_container(True)
 
     def _clean_widgets(self):
-        """Reset transient paging stacks on startup without ever deleting .widget files."""
+        """Reset transient paging stacks and virtual pages on startup without ever deleting .widget files."""
         for widget_def in manage.find_defined_widgets():
             wid = widget_def.get("id")
-            if wid and widget_def.get("stack"):
-                utils.log(f"Resetting paging stack for {wid}")
+            if wid and (widget_def.get("stack") or widget_def.get("virtual_page")):
+                utils.log(f"Resetting paging state for {wid}")
                 update_path(wid, "reset")
 
     def cleanup(self):
@@ -275,11 +279,31 @@ class RefreshService(xbmc.Monitor):
             elapsed += step
             yield elapsed
 
+    def _sweep_expired_caches(self, max_items=4):
+        """Proactively enqueue expired active widget caches while Kodi is idle."""
+        if not self.sweep_enabled or self.abortRequested():
+            return 0
+        if getattr(self, "player", None) is not None and self.player.isPlayingVideo():
+            return 0
+        if not self.queue.empty():
+            return 0
+
+        expired = cache.get_expired_active_paths(max_items=max_items)
+        queued = 0
+        for path_hash, path, wid in expired:
+            if self.abortRequested():
+                break
+            utils.log(f"Proactive expiry sweep queuing: {str(path_hash)[:5]} {path}", "debug")
+            self.queue.put((path_hash, path, wid))
+            queued += 1
+        return queued
+
     def _update_widgets(self):
         if self.low_end and self.waitForAbort(30):
             return
 
         startup = True
+        last_sweep = time.time()
         while not self.abortRequested():
             self._refresh(startup)
             startup = False
@@ -289,6 +313,10 @@ class RefreshService(xbmc.Monitor):
             for _ in self.tick(step=5, max_secs=wait_secs):
                 if self.abortRequested():
                     break
+                now = time.time()
+                if self.sweep_enabled and (now - last_sweep) >= (self.sweep_minutes * 60.0):
+                    last_sweep = now
+                    self._sweep_expired_caches()
 
     def onNotification(self, sender, method, data):
         if sender == cache.NOTIFY_SENDER:
@@ -370,6 +398,10 @@ class RefreshService(xbmc.Monitor):
             utils.log("+++++ AUTOWIDGET REFRESHING NOT ENABLED +++++", "info")
 
         if not startup:
+            if not (self.refresh_enabled == 1 and self.player.isPlayingVideo()):
+                for g in manage.find_defined_groups():
+                    if g.get("synced") and g.get("source_path"):
+                        sync_exploded_group(g.get("id"))
             return
         utils.log("+++++ Refreshing widgets changed after playback in case of crash +++++", "info")
         for _, path in cache.widgets_changed_by_watching(None):
@@ -401,10 +433,18 @@ def update_path(widget_id, target, path=None):
     elif target == "back" and stack:
         utils.log(f"Previous Page selected from {widget_id}", "debug")
         widget_def["stack"] = stack[:-1]
+    elif target == "virtual_next":
+        utils.log(f"Virtual Next Page selected from {widget_id}", "debug")
+        widget_def["virtual_page"] = int(widget_def.get("virtual_page", 0) or 0) + 1
+    elif target == "virtual_prev":
+        utils.log(f"Virtual Previous Page selected from {widget_id}", "debug")
+        widget_def["virtual_page"] = max(0, int(widget_def.get("virtual_page", 0) or 0) - 1)
     elif target == "reset":
         if stack and isinstance(stack[0], dict):
             widget_def["path"] = stack[0].get("id", "")
         widget_def["stack"] = []
+        widget_def["virtual_page"] = 0
+        widget_def["sort_seed"] = int(time.time())
 
     manage.save_path_details(widget_def)
     _update_strings(widget_def)
@@ -413,7 +453,7 @@ def update_path(widget_id, target, path=None):
 
 
 def back_to_top(target):
-    if target != "next":
+    if target not in ("next", "virtual_next"):
         return
     for action in ("back", "firstpage", "right"):
         utils.call_builtin(f"Action({action})", 100)
@@ -467,7 +507,13 @@ def refresh(widget_id, widget_def=None, paths=None, force=False, single=False):
 
     if widget_def.get("action") in ("static", "merged"):
         if force or single:
+            widget_def["virtual_page"] = 0
+            widget_def["sort_seed"] = int(time.time())
+            manage.save_path_details(widget_def)
             _queue_widget_paths_swr(widget_def, notify=single)
+            if single:
+                _update_strings(widget_def)
+                utils.update_container(True, widget_ids=[widget_id])
         return paths
 
     current_time = time.time()
@@ -480,13 +526,23 @@ def refresh(widget_id, widget_def=None, paths=None, force=False, single=False):
         action = widget_def.get("action")
         current = int(widget_def.get("current", 0) or 0)
         widget_def["stack"] = []
+        widget_def["virtual_page"] = 0
+        widget_def["sort_seed"] = int(current_time)
 
         if not paths:
+            defined_paths = manage.find_defined_paths(group_id)
+            hidden_ids = {
+                p.get("id") for p in defined_paths if isinstance(p, dict) and p.get("hidden")
+            }
             cycle_paths = widget_def.get("cycle_paths")
             if cycle_paths is None:
-                cycle_paths = [p.get("id") for p in manage.find_defined_paths(group_id) if p.get("id")]
+                cycle_paths = [
+                    p.get("id")
+                    for p in defined_paths
+                    if isinstance(p, dict) and p.get("id") and not p.get("hidden")
+                ]
                 widget_def["cycle_paths"] = cycle_paths
-            paths = list(cycle_paths)
+            paths = [pid for pid in cycle_paths if pid not in hidden_ids]
 
         if action and paths:
             nxt = 0
@@ -513,6 +569,96 @@ def refresh(widget_id, widget_def=None, paths=None, force=False, single=False):
             utils.update_container(True, widget_ids=[widget_id])
 
     return paths
+
+
+def sync_exploded_group(group_id):
+    """Sync an exploded group against its source_path while preserving custom edits & manual paths."""
+    group_def = manage.get_group_by_id(group_id)
+    if not isinstance(group_def, dict) or not group_def:
+        return 0, 0
+    source_path = str(group_def.get("source_path") or "")
+    if not group_def.get("synced") or not source_path:
+        return 0, 0
+
+    params = {
+        "jsonrpc": "2.0",
+        "method": "Files.GetDirectory",
+        "params": {
+            "properties": utils.get_info_keys(),
+            "directory": source_path,
+        },
+        "id": 1,
+    }
+    resp = utils.call_jsonrpc(params)
+    if not isinstance(resp, dict) or "error" in resp:
+        return 0, 0
+    raw_files = resp.get("result", {}).get("files")
+    if not isinstance(raw_files, list) or not raw_files:
+        return 0, 0
+
+    from resources.lib import add as _add
+    from resources.lib import menu as _menu
+
+    cleaned_files = cache.clean_directory_files(raw_files)
+    target = "shortcut" if group_def.get("type") == "shortcut" else "widget"
+    upstream_entries = []
+    upstream_urls = set()
+    for pos, file_item in enumerate(cleaned_files):
+        if not isinstance(file_item, dict) or file_item.get("_holding"):
+            continue
+        if file_item.get("type") in ("movie", "episode", "musicvideo", "song"):
+            continue
+        is_folder = file_item.get("filetype") == "directory"
+        if is_folder and (
+            (pos == len(cleaned_files) - 1 and _menu._is_page_item(file_item.get("label", ""), next=True))
+            or (pos == 0 and _menu._is_page_item(file_item.get("label", ""), next=False))
+        ):
+            continue
+        labels = _add.build_labels("json", file_item, target)
+        url = str((labels.get("file") or {}).get("file") or "")
+        if not url or url in upstream_urls:
+            continue
+        upstream_urls.add(url)
+        upstream_entries.append((url, labels))
+
+    if not upstream_entries:
+        return 0, 0
+
+    existing_paths = list(group_def.get("paths", []))
+    kept_paths = []
+    existing_urls = set()
+    removed = 0
+    for p in existing_paths:
+        if not isinstance(p, dict):
+            continue
+        url = str((p.get("file") or {}).get("file") or "")
+        if url in upstream_urls or not p.get("_synced"):
+            kept_paths.append(p)
+            if url:
+                existing_urls.add(url)
+        else:
+            removed += 1
+
+    added = 0
+    version = settings.get_addon_info("version")
+    for url, labels in upstream_entries:
+        if url in existing_urls:
+            continue
+        labels["id"] = utils.get_unique_id(labels.get("label") or "path")
+        labels["version"] = version
+        labels["_synced"] = True
+        kept_paths.append(labels)
+        existing_urls.add(url)
+        added += 1
+
+    if added > 0 or removed > 0:
+        group_def["paths"] = kept_paths
+        manage.write_path(group_def)
+        utils.log(
+            f"Synced exploded group {group_id}: +{added} added, -{removed} removed",
+            "info",
+        )
+    return added, removed
 
 
 def refresh_group(group_id=None, notify=True):
@@ -543,6 +689,10 @@ def refresh_group(group_id=None, notify=True):
     if not isinstance(group_def, dict) or not group_def:
         return 0
 
+    if group_def.get("synced") and group_def.get("source_path"):
+        sync_exploded_group(group_id)
+        group_def = manage.get_group_by_id(group_id) or group_def
+
     group_label = str(group_def.get("label") or group_id)
     group_ttl = group_def.get("cache_ttl", 0)
     widgets = manage.find_defined_widgets(group_id)
@@ -552,12 +702,16 @@ def refresh_group(group_id=None, notify=True):
             cycling_paths = refresh(
                 widget_def["id"], widget_def=widget_def, paths=cycling_paths, force=True
             )
+        elif widget_def.get("action") in ("static", "merged"):
+            widget_def["virtual_page"] = 0
+            widget_def["sort_seed"] = int(time.time())
+            manage.save_path_details(widget_def)
 
     widget_ids = [w.get("id") for w in widgets if w.get("id")]
     primary_wid = widget_ids[0] if widget_ids else None
     queued = 0
     for path_def in group_def.get("paths", []):
-        if not isinstance(path_def, dict):
+        if not isinstance(path_def, dict) or path_def.get("hidden"):
             continue
         url = (path_def.get("file") or {}).get("file", "")
         if url:

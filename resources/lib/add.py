@@ -45,7 +45,7 @@ def add(labels):
             _add_path(group_def, labels)
     else:
         labels["target"] = "shortcut" if _type == "clone" else "widget"
-        _copy_path(labels)
+        _copy_path(labels, copy_type=_type)
 
     utils.update_container(_type == "shortcut")
 
@@ -296,22 +296,127 @@ def _add_path(group_def, labels, over=False):
         )
 
 
-def _copy_path(path_def):
+def link_subgroup(parent_group_id, child_group_id):
+    """Link child_group_id as a nested subgroup folder inside parent_group_id (cycle-safe)."""
+    parent_group = manage.get_group_by_id(parent_group_id)
+    child_group = manage.get_group_by_id(child_group_id)
+    if not isinstance(parent_group, dict) or not parent_group:
+        return None
+    if not isinstance(child_group, dict) or not child_group:
+        return None
+    if manage.would_create_cycle(parent_group_id, child_group_id):
+        dialog = xbmcgui.Dialog()
+        try:
+            dialog.notification(utils.ADDON_NAME, utils.get_string(30199))
+        finally:
+            del dialog
+        return None
+
+    label = str(child_group.get("label") or child_group_id)
+    sub_entry = {
+        "label": label,
+        "content": child_group.get("content", ""),
+        "target": "subgroup",
+        "subgroup_id": child_group_id,
+        "hidden": False,
+        "file": {
+            "file": utils.get_plugin_url(f"mode=group&group={child_group_id}"),
+            "filetype": "directory",
+            "art": child_group.get("art") or _folder_art("folder-shortcut"),
+        },
+        "id": utils.get_unique_id(label or "subgroup"),
+        "version": settings.get_addon_info("version"),
+    }
+    manage.write_path(parent_group, path_def=sub_entry)
+    utils.update_container(True)
+    return sub_entry
+
+
+def add_subgroup(parent_group_id):
+    """Create a new subgroup or link an existing shortcut group inside parent_group_id."""
+    parent_group = manage.get_group_by_id(parent_group_id)
+    if not isinstance(parent_group, dict) or not parent_group:
+        return None
+
+    dialog = xbmcgui.Dialog()
+    try:
+        mode = dialog.select(
+            utils.get_string(30196),
+            [utils.get_string(30197), utils.get_string(30198)],
+        )
+    finally:
+        del dialog
+
+    if mode < 0:
+        return None
+
+    child_id = ""
+    if mode == 0:
+        child_id = add_group("shortcut")
+    elif mode == 1:
+        candidates = [
+            g
+            for g in manage.find_defined_groups("shortcut")
+            if g.get("id") and not manage.would_create_cycle(parent_group_id, g.get("id"))
+        ]
+        if not candidates:
+            dialog = xbmcgui.Dialog()
+            try:
+                dialog.notification(utils.ADDON_NAME, utils.get_string(30247))
+            finally:
+                del dialog
+            return None
+        labels = [str(g.get("label") or g.get("id") or "") for g in candidates]
+        dialog = xbmcgui.Dialog()
+        try:
+            sel = dialog.select(utils.get_string(30198), labels)
+        finally:
+            del dialog
+        if sel < 0 or sel >= len(candidates):
+            return None
+        child_id = candidates[sel]["id"]
+
+    if not child_id:
+        return None
+
+    entry = link_subgroup(parent_group_id, child_id)
+    if entry:
+        dialog = xbmcgui.Dialog()
+        try:
+            dialog.notification(
+                utils.ADDON_NAME, utils.get_string(30248).format(entry.get("label", ""))
+            )
+        finally:
+            del dialog
+    return entry
+
+
+def _copy_path(path_def, copy_type=None):
     group_def = _group_dialog(path_def["target"])
     if not group_def:
-        return
+        return 0
+
+    is_explode = (
+        copy_type == "explode"
+        if copy_type is not None
+        else path_def.get("target") == "widget"
+    )
+    source_url = str((path_def.get("file") or {}).get("file") or "")
 
     progress = xbmcgui.DialogProgressBG()
     files = []
+    copied = 0
     try:
         progress.create(utils.ADDON_NAME, utils.get_string(30141))
         progress.update(1, utils.ADDON_NAME, utils.get_string(30142))
 
-        files, _ = refresh.get_files_list(path_def["file"]["file"], background=False)
+        files, _ = refresh.get_files_list(source_url, background=False)
         if not files:
-            return
+            return 0
         total = float(len(files))
         for done, file_item in enumerate(files, 1):
+            if not isinstance(file_item, dict) or file_item.get("_holding"):
+                continue
             if file_item.get("type") in ("movie", "episode", "musicvideo", "song"):
                 continue
             progress.update(
@@ -320,16 +425,25 @@ def _copy_path(path_def):
                 message=str(file_item.get("label") or ""),
             )
             labels = build_labels("json", file_item, path_def["target"])
+            if is_explode:
+                labels["_synced"] = True
             _add_path(group_def, labels, over=True)
+            copied += 1
     finally:
         progress.close()
         del progress
 
     dialog = xbmcgui.Dialog()
     try:
+        if is_explode and source_url and copied > 0:
+            group_def["source_path"] = source_url
+            group_def["synced"] = bool(dialog.yesno(utils.ADDON_NAME, utils.get_string(30240)))
+            manage.write_path(group_def)
+
         dialog.notification(
             utils.ADDON_NAME,
-            utils.get_string(30104).format(len(files), group_def.get("label", "")),
+            utils.get_string(30104).format(copied, group_def.get("label", "")),
         )
     finally:
         del dialog
+    return copied

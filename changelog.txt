@@ -1,4 +1,18 @@
-[B]1.1.1.piers.1[/B]
+[B]1.2.0[/B]
+- Fixed Home screen modal guard on static & cycling widgets (auto-initializes silently on Home instead of opening picker dialogs)
+- Fixed PVR section shortcuts to open native Kodi PVR windows (TVGuide, TVChannels, TVRecordings, TVTimers, TVSearch, Radio*) and play .pvr channels cleanly
+- Fixed PlayMedia() argument quoting so plugin/movie URLs containing commas or spaces play reliably
+- Fixed clone/explode path copy notification count to report actual copied items (excluding skipped playable entries)
+- Added widget & per-path Sort Order (Default, Title A-Z/Z-A, Year, Rating, Date Added/Premiered, and deterministic Seeded Random that stays stable across Next Page)
+- Added per-widget Show Next Page and Paged Widget Mode overrides in Edit Widget
+- Added local Virtual Paging for unpaged lists (global widgets.virtual_page_size default 0 + per-widget page_size override) with instant zero-network Previous/Next Page slicing from cache
+- Added proactive idle Background Cache Expiry Sweep (default every 5m while idle, max 4 expired active paths per sweep) to keep Home widgets warm before navigating back to Home
+- Added Hide / Unhide support for shortcuts and paths (context menu toggle + Edit Path; hidden on Home/widgets, labeled Hidden in Group Editor)
+- Added Common Kodi Path Presets picker (Windows, PVR sections, Kodi built-ins) when editing shortcut paths
+- Added cycle-safe Shortcut Subgroups (nested shortcut folders via Add Subgroup with BFS cycle detection)
+- Added Auto-Sync Exploded Groups (source_path + synced toggle on explode and Edit Group, preserving custom user labels/art and manual paths)
+
+[B]1.1.1[/B]
 - Fixed unexpected "Choose Paths to Merge" popup after add-on updates/restarts: RefreshService startup and Active Widgets no longer delete .widget files, and Home screen rendering auto-initializes missing merged .widget files silently instead of opening a modal dialog
 - Hardened manual Clean Old Widget Files to scan script-skinshortcuts-includes.xml, script.skinshortcuts subdirectories, and guisettings.xml with a fail-safe guard refusing deletion if skin references are unreadable
 - Fixed CPythonInvoker SwigDirector_Monitor/SwigDirector_Player circular reference cleanup on service shutdown and eliminated thread wait on context_refresh_group.py via synchronous JSON-RPC NotifyAll

@@ -161,7 +161,10 @@ class KodiHarness:
             "widgets.prefer_episodes": "true",
             "widgets.merge_order": "0",
             "widgets.merged_limit": "60",
+            "widgets.virtual_page_size": "0",
             "cache.min_ttl_minutes": "15",
+            "cache.background_sweep_enabled": "true",
+            "cache.background_sweep_minutes": "5",
             "service.refresh_enabled": "0",
             "service.refresh_duration": "2.0",
             "service.refresh_notification": "1",
@@ -580,8 +583,8 @@ class KodiHarness:
             def create(self, heading, message=""):
                 self.heading = heading
                 self.message = message
-            def update(self, percent, message=""):
-                self.updates.append((percent, message))
+            def update(self, percent, heading="", message=""):
+                self.updates.append((percent, heading, message))
             def close(self):
                 self.closed = True
 
