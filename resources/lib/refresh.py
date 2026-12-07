@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Background widget refresh daemon, player monitor, and directory cache loader for Kanso AutoWidget."""
+"""Background widget refresh daemon, O(1) canonical dedup, and SWR directory loader for Kanso AutoWidget."""
 
 import json
 import os
 import queue
 import random
+import re
 import threading
 import time
 
@@ -21,6 +22,177 @@ skin_string_pattern = "kanso.autowidget-{}-{}"
 _PROPERTY_MAP = (
     ("context.autowidget", "kanso.context.autowidget"),
 )
+_WHITESPACE_RE = re.compile(r"\s+")
+_EXT_ID_KEYS = ("imdb", "tmdb", "tvdb", "mal", "anilist", "kitsu")
+
+
+def _norm_text(value):
+    cleaned = utils.strip_formatting(value)
+    if not cleaned:
+        return ""
+    return _WHITESPACE_RE.sub(" ", cleaned).strip().lower()
+
+
+def _extract_external_ids(item):
+    """Extract normalized non-empty (provider, id) pairs from uniqueid / imdbnumber."""
+    ids = []
+    uid = item.get("uniqueid")
+    if isinstance(uid, dict):
+        for key in _EXT_ID_KEYS:
+            val = str(uid.get(key) or "").strip().lower()
+            if val and val not in ("0", "none", "null"):
+                ids.append((key, val))
+        for key, raw in uid.items():
+            if key in _EXT_ID_KEYS:
+                continue
+            val = str(raw or "").strip().lower()
+            if key and val and val not in ("0", "none", "null"):
+                ids.append((str(key).lower(), val))
+    imdb_num = str(item.get("imdbnumber") or "").strip().lower()
+    if imdb_num and imdb_num not in ("0", "none", "null"):
+        pair = ("imdb", imdb_num)
+        if pair not in ids:
+            ids.append(pair)
+    return ids
+
+
+def _canonical_show_keys(item):
+    """Build non-empty canonical identity keys for a TV show (never matching empty string)."""
+    keys = []
+    for k, v in _extract_external_ids(item):
+        keys.append(("show_id", k, v))
+    show_name = _norm_text(
+        item.get("showtitle")
+        or item.get("tvshowtitle")
+        or item.get("title")
+        or item.get("label")
+    )
+    if show_name:
+        keys.append(("show_title", show_name))
+    return keys
+
+
+class DedupeTracker:
+    """O(1) canonical deduplicator supporting movies, TV shows, episodes, and prefer_episodes."""
+
+    def __init__(self, enabled=True, prefer_episodes=True, episode_show_keys=None):
+        self.enabled = bool(enabled)
+        self.prefer_episodes = bool(prefer_episodes)
+        self._seen_movies = set()
+        self._seen_shows = set()
+        self._seen_episodes = set()
+        self._seen_episode_shows = set(episode_show_keys or ())
+        self._seen_other = set()
+
+    @classmethod
+    def from_settings(cls, episode_show_keys=None):
+        return cls(
+            enabled=settings.get_setting_bool("widgets.hide_duplicates", default=True),
+            prefer_episodes=settings.get_setting_bool("widgets.prefer_episodes", default=True),
+            episode_show_keys=episode_show_keys,
+        )
+
+    def is_duplicate(self, item):
+        if not self.enabled or not isinstance(item, dict):
+            return False
+
+        mtype = str(item.get("type") or item.get("mediatype") or "").strip().lower()
+        ext_ids = _extract_external_ids(item)
+
+        if mtype == "movie":
+            keys = [("movie_id", k, v) for k, v in ext_ids]
+            norm_title = _norm_text(item.get("title") or item.get("label"))
+            year = str(item.get("year") or "").strip()
+            if norm_title:
+                keys.append(("movie_title", norm_title, year))
+            if not keys:
+                return False
+            if any(k in self._seen_movies for k in keys):
+                return True
+            self._seen_movies.update(keys)
+            return False
+
+        if mtype == "tvshow":
+            keys = _canonical_show_keys(item)
+            if not keys:
+                return False
+            if self.prefer_episodes and any(k in self._seen_episode_shows for k in keys):
+                return True
+            if any(k in self._seen_shows for k in keys):
+                return True
+            self._seen_shows.update(keys)
+            return False
+
+        if mtype == "episode":
+            show_name = _norm_text(item.get("showtitle") or item.get("tvshowtitle"))
+            show_keys = [("show_title", show_name)] if show_name else []
+            for k, v in ext_ids:
+                show_keys.append(("show_id", k, v))
+
+            if not self.prefer_episodes and show_keys:
+                if any(k in self._seen_shows for k in show_keys):
+                    return True
+
+            season = str(item.get("season") if item.get("season") is not None else "")
+            episode = str(item.get("episode") if item.get("episode") is not None else "")
+            ep_title = _norm_text(item.get("title") or item.get("label"))
+            ep_keys = []
+            if show_name and (season or episode):
+                ep_keys.append(("ep_se", show_name, season, episode))
+            elif ep_title:
+                ep_keys.append(("ep_title", show_name, ep_title))
+            file_url = str(item.get("file") or "").strip()
+            if not ep_keys and file_url:
+                ep_keys.append(("ep_file", file_url))
+            if not ep_keys:
+                return False
+            if any(k in self._seen_episodes for k in ep_keys):
+                return True
+            self._seen_episodes.update(ep_keys)
+            if show_keys:
+                self._seen_episode_shows.update(show_keys)
+            return False
+
+        # Generic / music / unknown items
+        file_url = str(item.get("file") or "").strip()
+        norm_label = _norm_text(item.get("title") or item.get("label"))
+        other_key = (mtype, norm_label, file_url) if (norm_label or file_url) else None
+        if not other_key:
+            return False
+        if other_key in self._seen_other:
+            return True
+        self._seen_other.add(other_key)
+        return False
+
+
+def collect_episode_show_keys(item_lists):
+    """Pre-scan candidate lists so prefer_episodes works regardless of list order."""
+    ep_show_keys = set()
+    for items in item_lists or ():
+        for item in items or ():
+            if not isinstance(item, dict):
+                continue
+            mtype = str(item.get("type") or item.get("mediatype") or "").strip().lower()
+            if mtype != "episode":
+                continue
+            show_name = _norm_text(item.get("showtitle") or item.get("tvshowtitle"))
+            if show_name:
+                ep_show_keys.add(("show_title", show_name))
+            for k, v in _extract_external_ids(item):
+                ep_show_keys.add(("show_id", k, v))
+    return ep_show_keys
+
+
+def is_duplicate(title, titles):
+    """Backward-compatible wrapper around DedupeTracker (fixes empty-showtitle collision bug)."""
+    if not settings.get_setting_bool("widgets.hide_duplicates", default=True):
+        return False
+    prefer_eps = settings.get_setting_bool("widgets.prefer_episodes", default=True)
+    ep_keys = collect_episode_show_keys([titles, [title]]) if prefer_eps else set()
+    tracker = DedupeTracker(enabled=True, prefer_episodes=prefer_eps, episode_show_keys=ep_keys)
+    for existing in titles or ():
+        tracker.is_duplicate(existing)
+    return tracker.is_duplicate(title)
 
 
 class RefreshService(xbmc.Monitor):
@@ -29,8 +201,10 @@ class RefreshService(xbmc.Monitor):
         super().__init__()
         mem_free_mb = utils.parse_free_memory_mb(default=512.0)
         self.low_end = mem_free_mb < 500.0
+        worker_count = 1 if self.low_end else 2
         utils.log(
-            f"+++++ STARTING KANSO AUTOWIDGET SERVICE Free Ram: {mem_free_mb:.1f} MB, Low End: {self.low_end} +++++",
+            f"+++++ STARTING KANSO AUTOWIDGET SERVICE Free Ram: {mem_free_mb:.1f} MB, "
+            f"Low End: {self.low_end}, Workers: {worker_count} +++++",
             "info",
         )
 
@@ -39,13 +213,17 @@ class RefreshService(xbmc.Monitor):
         self.refresh_notification = 1
         self.refresh_sound = False
 
+        self._refresh_lock = threading.Lock()
+        self._pending_refresh_widgets = set()
+        self._first_pending_ts = 0.0
+
         self.player = Player(monitor=self)
         utils.ensure_addon_data()
         self._update_properties()
         self._clean_widgets()
         self.queue = OrderedSetQueue()
         self._workers = []
-        for _ in range(1 if self.low_end else 4):
+        for _ in range(worker_count):
             thread = threading.Thread(target=self._processQueue, daemon=True)
             thread.start()
             self._workers.append(thread)
@@ -53,6 +231,7 @@ class RefreshService(xbmc.Monitor):
             self._update_widgets()
 
     def onSettingsChanged(self):
+        settings.clear_cache()
         self._update_properties()
 
     def _update_properties(self):
@@ -115,6 +294,21 @@ class RefreshService(xbmc.Monitor):
                 utils.log(f"Invalid notification payload: {e}", "debug")
         return False
 
+    def _flush_pending_refreshes(self, force=False):
+        """Coalesce targeted widget refresh bumps so multi-path merged widgets reload cleanly once."""
+        with self._refresh_lock:
+            if not self._pending_refresh_widgets:
+                return
+            now = time.time()
+            if not force and not self.queue.empty() and (now - self._first_pending_ts) < 2.0:
+                return
+            batch = list(self._pending_refresh_widgets)
+            self._pending_refresh_widgets.clear()
+            self._first_pending_ts = 0.0
+
+        if batch and not self.player.isPlayingVideo() and utils.get_active_window() == "home":
+            utils.update_container(True, widget_ids=batch)
+
     def _processQueue(self):
         if self.low_end and self.waitForAbort(70):
             return
@@ -127,8 +321,9 @@ class RefreshService(xbmc.Monitor):
                     break
                 continue
             try:
-                path_hash, path, widget_id = self.queue.get(timeout=1.0)
+                path_hash, path, widget_id = self.queue.get(timeout=0.5)
             except queue.Empty:
+                self._flush_pending_refreshes(force=True)
                 continue
 
             history_path = os.path.join(addon_data, f"{path_hash}.history")
@@ -138,23 +333,15 @@ class RefreshService(xbmc.Monitor):
             try:
                 affected_widgets = set(cache.cache_and_update(path, widget_id, cache_data))
             except Exception as e:
-                utils.log(f"Queue cache update error for {path}: {e}", "error")
+                utils.log(f"Queue cache update failed for {path}: {e}", "error")
                 affected_widgets = set()
 
-            if self.abortRequested():
-                break
-            if self.player.isPlayingVideo():
-                continue
-
-            for wid in affected_widgets:
-                widget_def = manage.get_widget_by_id(wid)
-                if widget_def:
-                    _update_strings(widget_def)
-            if (
-                xbmcvfs.exists(os.path.join(addon_data, "refresh.time"))
-                and utils.get_active_window() == "home"
-            ):
-                utils.update_container(True)
+            if affected_widgets:
+                with self._refresh_lock:
+                    if not self._pending_refresh_widgets:
+                        self._first_pending_ts = time.time()
+                    self._pending_refresh_widgets.update(affected_widgets)
+                self._flush_pending_refreshes(force=False)
 
         utils.log("Stop processing queue", "info")
 
@@ -213,7 +400,7 @@ def update_path(widget_id, target, path=None):
 
     manage.save_path_details(widget_def)
     _update_strings(widget_def)
-    utils.update_container(True)
+    utils.update_container(True, widget_ids=[widget_id])
     back_to_top(target)
 
 
@@ -222,6 +409,43 @@ def back_to_top(target):
         return
     for action in ("back", "firstpage", "right"):
         utils.call_builtin(f"Action({action})", 100)
+
+
+def _queue_widget_paths_swr(widget_def, notify=False):
+    """Non-destructively queue fresh background cache updates for all paths of a static/merged widget."""
+    wid = widget_def.get("id")
+    group_id = widget_def.get("group")
+    group_def = manage.get_group_by_id(group_id) if group_id else {}
+    group_ttl = group_def.get("cache_ttl", 0) if isinstance(group_def, dict) else 0
+    path_map = {
+        p.get("id"): p
+        for p in (group_def.get("paths", []) if isinstance(group_def, dict) else [])
+        if isinstance(p, dict)
+    }
+
+    raw_paths = widget_def.get("path")
+    path_ids = raw_paths if isinstance(raw_paths, list) else ([raw_paths] if raw_paths else [])
+    queued = 0
+    for pid in path_ids:
+        p_key = pid.get("id", "") if isinstance(pid, dict) else pid
+        pdef = path_map.get(p_key)
+        if isinstance(pdef, dict):
+            url = (pdef.get("file") or {}).get("file", "")
+            if url:
+                cache.push_cache_queue(url, widget_id=wid, group_ttl_minutes=group_ttl)
+                queued += 1
+
+    if notify and queued > 0:
+        dialog = xbmcgui.Dialog()
+        try:
+            dialog.notification(
+                utils.ADDON_NAME,
+                utils.get_string(30019),
+                sound=settings.get_setting_bool("service.refresh_sound", default=False),
+            )
+        finally:
+            del dialog
+    return queued
 
 
 def refresh(widget_id, widget_def=None, paths=None, force=False, single=False):
@@ -234,6 +458,8 @@ def refresh(widget_id, widget_def=None, paths=None, force=False, single=False):
         return paths
 
     if widget_def.get("action") in ("static", "merged"):
+        if force or single:
+            _queue_widget_paths_swr(widget_def, notify=single)
         return paths
 
     current_time = time.time()
@@ -276,9 +502,79 @@ def refresh(widget_id, widget_def=None, paths=None, force=False, single=False):
                 _update_strings(widget_def)
 
         if single:
-            utils.update_container(True)
+            utils.update_container(True, widget_ids=[widget_id])
 
     return paths
+
+
+def refresh_group(group_id=None, notify=True):
+    """Non-destructively refresh all paths & widgets belonging to an AutoWidget Group (SWR)."""
+    if not group_id:
+        groups = manage.find_defined_groups()
+        if not groups:
+            if notify:
+                dialog = xbmcgui.Dialog()
+                try:
+                    dialog.notification(utils.ADDON_NAME, utils.get_string(30045))
+                finally:
+                    del dialog
+            return 0
+        labels = [str(g.get("label") or g.get("id") or "") for g in groups]
+        dialog = xbmcgui.Dialog()
+        try:
+            idx = dialog.select(utils.get_string(30171), labels)
+        finally:
+            del dialog
+        if idx < 0 or idx >= len(groups):
+            return 0
+        group_def = groups[idx]
+        group_id = group_def.get("id")
+    else:
+        group_def = manage.get_group_by_id(group_id)
+
+    if not isinstance(group_def, dict) or not group_def:
+        return 0
+
+    group_label = str(group_def.get("label") or group_id)
+    group_ttl = group_def.get("cache_ttl", 0)
+    widgets = manage.find_defined_widgets(group_id)
+    cycling_paths = []
+    for widget_def in widgets:
+        if widget_def.get("action") in ("random", "next"):
+            cycling_paths = refresh(
+                widget_def["id"], widget_def=widget_def, paths=cycling_paths, force=True
+            )
+
+    widget_ids = [w.get("id") for w in widgets if w.get("id")]
+    primary_wid = widget_ids[0] if widget_ids else None
+    queued = 0
+    for path_def in group_def.get("paths", []):
+        if not isinstance(path_def, dict):
+            continue
+        url = (path_def.get("file") or {}).get("file", "")
+        if url:
+            # Attach every widget in the group so any updated path notifies all bound widgets
+            if widget_ids:
+                for wid in widget_ids:
+                    cache.push_cache_queue(url, widget_id=wid, group_ttl_minutes=group_ttl)
+            else:
+                cache.push_cache_queue(url, widget_id=primary_wid, group_ttl_minutes=group_ttl)
+            queued += 1
+
+    if notify:
+        dialog = xbmcgui.Dialog()
+        try:
+            dialog.notification(
+                utils.ADDON_NAME,
+                utils.get_string(30172).format(group_label),
+                sound=settings.get_setting_bool("service.refresh_sound", default=False),
+            )
+        finally:
+            del dialog
+
+    if widget_ids:
+        utils.update_container(True, widget_ids=widget_ids)
+    return queued
 
 
 def refresh_paths(notify=False, force=False):
@@ -293,6 +589,7 @@ def refresh_paths(notify=False, force=False):
         finally:
             del dialog
 
+    touched_widgets = []
     for group_def in manage.find_defined_groups():
         paths = []
         widgets = manage.find_defined_widgets(group_def["id"])
@@ -300,31 +597,35 @@ def refresh_paths(notify=False, force=False):
             paths = refresh(
                 widget_def["id"], widget_def=widget_def, paths=paths, force=force
             )
+            if widget_def.get("id"):
+                touched_widgets.append(widget_def["id"])
 
-    utils.update_container(True)
+    utils.update_container(True, widget_ids=touched_widgets or None)
     return True, utils.ADDON_NAME
 
 
-def get_files_list(path, label=None, widget_id=None, background=True):
+def get_files_list(path, label=None, widget_id=None, background=True, group_ttl_minutes=None):
     path_hash = cache.path2hash(path)
-    _, files_resp, _ = cache.cache_expiry(path, widget_id, background=background)
+    _, files_resp, _ = cache.cache_expiry(
+        path, widget_id, background=background, group_ttl_minutes=group_ttl_minutes
+    )
     if files_resp is None:
         utils.log(f"Blocking cache path read: {str(path_hash)[:5]}", "info")
-        files_resp, _ = cache.cache_files(path, widget_id)
+        files_resp, _ = cache.cache_files(
+            path, widget_id, group_ttl_minutes=group_ttl_minutes
+        )
 
     files = []
+    already_cleaned = False
     if isinstance(files_resp, dict) and "result" in files_resp:
         files = files_resp.get("result", {}).get("files", []) or []
+        already_cleaned = bool(files_resp.get("_cleaned"))
     elif isinstance(files_resp, dict) and "error" in files_resp:
         utils.log(f"Error processing {path_hash}", "error")
         error_tile = utils.make_holding_path(
             utils.get_string(30137).format(label), "alert", hash=path_hash
         )
         files = error_tile.get("result", {}).get("files", [])
-        cache_path = os.path.join(utils.get_addon_data(), f"{path_hash}.cache")
-        if xbmcvfs.exists(cache_path):
-            utils.remove_file(cache_path)
-        utils.log(f"Invalid cache file removed for {path_hash}")
 
     if not files:
         utils.log(f"No items found for {path_hash}")
@@ -333,45 +634,10 @@ def get_files_list(path, label=None, widget_id=None, background=True):
         )
         files = empty_tile.get("result", {}).get("files", [])
 
-    new_files = []
-    for file_item in files:
-        if not isinstance(file_item, dict):
-            continue
-        new_file = {k: v for k, v in file_item.items() if v is not None}
-        if isinstance(new_file.get("art"), dict):
-            new_file["art"] = {
-                art_k: utils.clean_artwork_url(art_v)
-                for art_k, art_v in new_file["art"].items()
-                if art_v is not None
-            }
-        if isinstance(new_file.get("cast"), list):
-            clean_cast = []
-            for entry in new_file["cast"]:
-                if isinstance(entry, dict):
-                    copy_entry = dict(entry)
-                    copy_entry["thumbnail"] = utils.clean_artwork_url(entry.get("thumbnail", ""))
-                    clean_cast.append(copy_entry)
-                else:
-                    clean_cast.append(entry)
-            new_file["cast"] = clean_cast
-        new_files.append(new_file)
+    if already_cleaned:
+        return files, path_hash
 
-    return new_files, path_hash
-
-
-def is_duplicate(title, titles):
-    if not settings.get_setting_bool("widgets.hide_duplicates", default=True):
-        return False
-
-    prefer_eps = settings.get_setting_bool("widgets.prefer_episodes", default=True)
-    mtype = title.get("type")
-    if mtype == "movie":
-        return (title.get("label"), title.get("imdbnumber")) in [
-            (t.get("label"), t.get("imdbnumber")) for t in titles
-        ]
-    if (mtype == "tvshow" and prefer_eps) or (mtype == "episode" and not prefer_eps):
-        return title.get("showtitle") in [t.get("showtitle") for t in titles]
-    return False
+    return cache.clean_directory_files(files), path_hash
 
 
 class Player(xbmc.Player):
@@ -403,88 +669,83 @@ class Player(xbmc.Player):
                 return "recordedTV"
             if xbmc.getCondVisibility("Pvr.IsPlayingRadio"):
                 return "PVRradio"
-            if any(s in filename for s in substrings):
-                is_movie = False
-        if is_movie:
-            return "movie"
         if xbmc.getCondVisibility("VideoPlayer.Content(episodes)"):
             if (
                 xbmc.getInfoLabel("VideoPlayer.Season") != ""
                 and xbmc.getInfoLabel("VideoPlayer.TVShowTitle") != ""
             ):
                 return "episode"
-        if xbmc.getCondVisibility("Player.IsInternetStream"):
-            return "stream"
+        elif is_movie:
+            if any(filename.find(s) > -1 for s in substrings):
+                return "unknown"
+            return "movie"
         return "unknown"
 
-    def onPlayBackStarted(self):
+    def onAVStarted(self):
+        self.type = self.playing_type()
         try:
-            self.totalTime = float(self.getTotalTime())
+            self.totalTime = float(self.getTotalTime() or -1.0)
         except RuntimeError:
             self.totalTime = -1.0
-        if self.totalTime <= 0:
-            self.totalTime = -1.0
-
-        self.type = self.playing_type()
         try:
             self.path = self.getPlayingFile()
         except RuntimeError:
-            self.path = ""
+            self.path = None
 
-        def update_playback_time():
-            mon = self._monitor or xbmc.Monitor()
-            owns_mon = self._monitor is None
-            try:
-                while not mon.abortRequested() and self.isPlaying():
-                    try:
-                        self.playingTime = float(self.getTime())
-                    except RuntimeError:
-                        break
-                    if mon.waitForAbort(0.5):
-                        break
-            finally:
-                if owns_mon:
-                    del mon
-
-        threading.Thread(target=update_playback_time, daemon=True).start()
+        utils.log(f"onAVStarted {self.type} {self.totalTime}", "debug")
+        if self.totalTime > 0:
+            threading.Thread(target=self.update_playback_time, daemon=True).start()
 
     def onPlayBackEnded(self):
-        utils.log("Kanso AutoWidget onPlayBackEnded callback", "info")
-        try:
-            tt = float(self.totalTime)
-            tp = float(self.playingTime)
-            pp = int(100 * tp / tt) if tt > 0 else -1
-        except (RuntimeError, OverflowError, ZeroDivisionError, ValueError):
-            pp = -1
-
-        media_type = getattr(self, "type", "unknown")
-        played_path = getattr(self, "path", "")
-        self.totalTime = -1.0
-        self.playingTime = 0.0
-        self.info = {}
-
-        cache.save_playback_history(media_type, pp, played_path)
-        utils.log(f"recorded playback of {pp}% {media_type}", "info")
-
-        for _, path in cache.widgets_changed_by_watching(media_type):
-            cache.push_cache_queue(path)
-        utils.log("++ Finished queueing widget updates after playback ++", "info")
+        utils.log(f"onPlayBackEnded {self.type} {self.totalTime}", "debug")
+        self.stopped()
 
     def onPlayBackStopped(self):
-        self.onPlayBackEnded()
+        utils.log(f"onPlayBackStopped {self.type} {self.totalTime}", "debug")
+        self.stopped()
 
-    def onPlayBackSeek(self, seek_time, seekOffset):
-        self.playingTime = seek_time
+    def stopped(self):
+        if self.totalTime > 0 and self.playingTime > 0:
+            percent = self.playingTime / self.totalTime
+            self.totalTime = -1.0
+            self.playingTime = 0.0
+            utils.log(f"Playback stopped {percent * 100:.2f}% {self.type}", "debug")
+            cache.save_playback_history(self.type, percent, self.path)
+            for _, path in cache.widgets_changed_by_watching(self.type):
+                cache.push_cache_queue(path)
+        else:
+            utils.log("Playback stopped before totalTime/playingTime recorded", "debug")
+
+    def update_playback_time(self):
+        monitor = self._monitor
+        while self.isPlaying():
+            if monitor is not None and monitor.abortRequested():
+                break
+            try:
+                self.playingTime = float(self.getTime() or 0.0)
+            except RuntimeError:
+                break
+            if monitor is not None:
+                if monitor.waitForAbort(0.5):
+                    break
+            else:
+                if utils.wait_for_abort(0.5):
+                    break
 
 
 class OrderedSetQueue(queue.Queue):
+    """Thread-safe FIFO queue preventing duplicate cache jobs."""
+
     def _init(self, maxsize):
-        self.queue = {}
+        self.queue = []
+        self._seen = set()
 
     def _put(self, item):
-        self.queue[item] = None
+        if item not in self._seen:
+            self._seen.add(item)
+            self.queue.append(item)
 
     def _get(self):
-        val = next(iter(self.queue.keys()))
-        del self.queue[val]
-        return val
+        item = self.queue.pop(0)
+        self._seen.discard(item)
+        return item

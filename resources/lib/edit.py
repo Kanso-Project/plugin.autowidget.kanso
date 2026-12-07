@@ -7,15 +7,16 @@ import re
 import xbmcgui
 
 from resources.lib import manage
+from resources.lib.common import cache
 from resources.lib.common import settings
 from resources.lib.common import utils
 
 edit_filter = {
-    "include": ["label", "file", "art", "color"] + utils.art_types,
+    "include": ["label", "file", "art", "color", "cache_ttl"] + utils.art_types,
     "exclude": ["paths", "version", "type", "sort_order"],
 }
 widget_filter = {
-    "include": ["action", "refresh", "path"],
+    "include": ["action", "refresh", "path", "merge_order", "item_limit"],
     "exclude": ["stack", "version", "label", "current", "updated"],
 }
 color_tag = re.compile(r"\[\w+(?: \w+)*\](?:\[\w+(?: \w+)*\])?(\w+)(?:\[/\w+\])?\[/\w+\]")
@@ -26,6 +27,36 @@ _CONTENT_OPTIONS = [
     "genres", "years", "actors", "playlists", "plugins", "studios",
     "directors", "sets", "tags", "countries", "roles", "addons", "livetv",
 ]
+
+_CACHE_TTL_PRESETS = [
+    (0, None),   # Inherit global cache.min_ttl_minutes
+    (5, "5m"),
+    (10, "10m"),
+    (15, "15m"),
+    (30, "30m"),
+    (60, "1h"),
+    (120, "2h"),
+    (240, "4h"),
+    (360, "6h"),
+    (720, "12h"),
+    (1440, "24h"),
+]
+
+_MERGE_ORDER_OPTIONS = ("default", "interleaved", "sequential", "random")
+_ITEM_LIMIT_PRESETS = (-1, 0, 20, 40, 60, 100, 150, 200)
+
+
+def _format_ttl(minutes):
+    try:
+        mins = int(float(minutes or 0))
+    except (ValueError, TypeError):
+        mins = 0
+    if mins <= 0:
+        global_mins = settings.get_setting_int("cache.min_ttl_minutes", default=cache.DEFAULT_CACHE_MINUTES)
+        return f"{utils.get_string(30180)} ({global_mins}m)"
+    if mins >= 60 and mins % 60 == 0:
+        return f"{mins // 60}h"
+    return f"{mins}m"
 
 
 def _is_advanced():
@@ -160,6 +191,8 @@ def _warn():
 
 def _show_options(group_def, path_def=None, type=""):
     edit_def = path_def if path_def else group_def
+    if not path_def and "cache_ttl" not in edit_def:
+        edit_def["cache_ttl"] = 0
     options = _get_options(edit_def)
     remove_label = utils.get_string(30013) if path_def else utils.get_string(30012)
     options.append(f"[COLOR firebrick]{remove_label}[/COLOR]")
@@ -197,6 +230,9 @@ def _show_options(group_def, path_def=None, type=""):
 
 
 def _show_widget_options(edit_def):
+    if edit_def.get("action") == "merged":
+        edit_def.setdefault("merge_order", "default")
+        edit_def.setdefault("item_limit", -1)
     options = _get_widget_options(edit_def)
     options.append(f"[COLOR firebrick]{utils.get_string(30089)}[/COLOR]")
 
@@ -236,6 +272,8 @@ def _get_options(edit_def, useThumbs=None):
             options.append(li)
         elif key == "color":
             options.append(f"[B]{key}[/B]: [COLOR {val}]{val}[/COLOR]")
+        elif key == "cache_ttl":
+            options.append(f"[B]{key}[/B]: {_format_ttl(val)}")
         else:
             formatted_key = (
                 f"[COLOR goldenrod]{key}[/COLOR]"
@@ -267,15 +305,20 @@ def _get_widget_options(edit_def):
         i for i in (all_keys if advanced else base_keys) if i not in widget_filter["exclude"]
     ]
 
+    group_paths = manage.find_defined_paths(edit_def.get("group"))
+    path_labels = {p.get("id"): str(p.get("label") or p.get("id")) for p in group_paths if isinstance(p, dict)}
+
     for key in option_keys:
-        if key not in edit_def or not edit_def[key] or edit_def[key] == -1:
+        if key not in edit_def:
+            continue
+        _def = edit_def[key]
+        if key not in ("item_limit", "merge_order") and (not _def or _def == -1):
             continue
         formatted_key = (
             f"[COLOR goldenrod]{key}[/COLOR]"
             if key not in widget_filter["include"]
             else key
         )
-        _def = edit_def[key]
         label = _def
 
         if key == "action":
@@ -300,11 +343,32 @@ def _get_widget_options(edit_def):
             if edit_def.get("action") not in ("static", "merged"):
                 continue
             if isinstance(_def, list):
-                label = ", ".join(
-                    str(i.get("label", i) if isinstance(i, dict) else i) for i in _def
-                )
+                resolved = []
+                for entry in _def:
+                    pid = entry.get("id", "") if isinstance(entry, dict) else str(entry)
+                    resolved.append(path_labels.get(pid, pid))
+                label = ", ".join(resolved)
             else:
-                label = _def
+                label = path_labels.get(str(_def), str(_def))
+        elif key == "merge_order":
+            if edit_def.get("action") != "merged":
+                continue
+            label = str(_def or "default").capitalize()
+        elif key == "item_limit":
+            if edit_def.get("action") != "merged":
+                continue
+            try:
+                lim = int(_def)
+            except (ValueError, TypeError):
+                lim = -1
+            if lim < 0:
+                g_lim = settings.get_setting_int("widgets.merged_limit", default=60)
+                g_str = utils.get_string(30179) if g_lim <= 0 else str(g_lim)
+                label = f"{utils.get_string(30180)} ({g_str})"
+            elif lim == 0:
+                label = utils.get_string(30179)
+            else:
+                label = str(lim)
 
         options.append(f"[B]{formatted_key}[/B]: {label}")
 
@@ -365,6 +429,18 @@ def _get_value(edit_def, key):
             return None
 
         default = edit_def[clean]
+        if clean == "cache_ttl":
+            preset_labels = [
+                _format_ttl(0) if mins == 0 else lbl for mins, lbl in _CACHE_TTL_PRESETS
+            ]
+            preset_vals = [mins for mins, _ in _CACHE_TTL_PRESETS]
+            pre = preset_vals.index(default) if default in preset_vals else 0
+            sel = dialog.select(utils.get_string(30181), preset_labels, preselect=pre)
+            if sel < 0:
+                return None
+            edit_def[clean] = preset_vals[sel]
+            return edit_def[clean]
+
         if clean in utils.art_types:
             value = dialog.browse(
                 2,
@@ -427,6 +503,7 @@ def _get_value(edit_def, key):
 def _get_widget_value(edit_def, key):
     dialog = xbmcgui.Dialog()
     value = None
+    updated = False
     try:
         if key == "action":
             actions = [utils.get_string(30056), utils.get_string(30057)]
@@ -434,6 +511,7 @@ def _get_widget_value(edit_def, key):
             if choice < 0:
                 return None
             value = "random" if choice == 0 else "next"
+            updated = True
         elif key == "refresh":
             durations = []
             d = 0.25
@@ -459,25 +537,64 @@ def _get_widget_value(edit_def, key):
                 value = float(duration[0][:-1]) / 60.0
             else:
                 value = float(duration[0][:-1])
+            updated = True
         elif key == "path":
             groups = manage.find_defined_paths(edit_def.get("group"))
             labels = [str(i.get("label") or "") for i in groups]
             if isinstance(edit_def.get(key), list):
-                choice = dialog.multiselect(utils.get_string(30088), labels)
+                current_ids = {
+                    (p.get("id", "") if isinstance(p, dict) else str(p))
+                    for p in edit_def.get(key, [])
+                }
+                preselect = [i for i, p in enumerate(groups) if p.get("id") in current_ids]
+                choice = dialog.multiselect(utils.get_string(30088), labels, preselect=preselect)
                 if choice:
                     value = [groups[i]["id"] for i in choice if 0 <= i < len(groups)]
+                    updated = True
             else:
                 choice = dialog.select(utils.get_string(30087), labels)
                 if choice < 0:
                     return None
                 value = groups[choice]["id"]
+                updated = True
+        elif key == "merge_order":
+            order_labels = [
+                utils.get_string(30180),
+                utils.get_string(30176),
+                utils.get_string(30177),
+                utils.get_string(30178),
+            ]
+            cur = str(edit_def.get("merge_order") or "default").lower()
+            pre = _MERGE_ORDER_OPTIONS.index(cur) if cur in _MERGE_ORDER_OPTIONS else 0
+            choice = dialog.select(utils.get_string(30182), order_labels, preselect=pre)
+            if choice < 0:
+                return None
+            value = _MERGE_ORDER_OPTIONS[choice]
+            updated = True
+        elif key == "item_limit":
+            lim_labels = [
+                utils.get_string(30180) if v < 0 else (utils.get_string(30179) if v == 0 else str(v))
+                for v in _ITEM_LIMIT_PRESETS
+            ]
+            try:
+                cur_lim = int(edit_def.get("item_limit", -1))
+            except (ValueError, TypeError):
+                cur_lim = -1
+            pre = _ITEM_LIMIT_PRESETS.index(cur_lim) if cur_lim in _ITEM_LIMIT_PRESETS else 0
+            choice = dialog.select(utils.get_string(30183), lim_labels, preselect=pre)
+            if choice < 0:
+                return None
+            value = _ITEM_LIMIT_PRESETS[choice]
+            updated = True
         else:
             default = edit_def.get(key, "")
             value = dialog.input(utils.get_string(30094).format(key), defaultt=str(default or ""))
+            if value:
+                updated = True
     finally:
         del dialog
 
-    if value:
+    if updated:
         edit_def[key] = value
         return value
     return None
@@ -520,5 +637,5 @@ def edit_widget_dialog(widget_id):
     updated = _show_widget_options(widget_def)
     if updated is not None:
         manage.save_path_details(widget_def)
-        utils.update_container(True)
+        utils.update_container(True, widget_ids=[widget_id])
         edit_widget_dialog(widget_id)

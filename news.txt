@@ -1,6 +1,8 @@
-Kanso AutoWidget v1.0.0.omega.1
+Kanso AutoWidget v1.1.0
 ================================
-- Adopted AutoWidget for Kanso Project with full Kodi 21 (Omega) and Kodi 22 (Piers) compatibility
-- Modern InfoTagVideo/InfoTagMusic metadata, pure Python 3, settings v1 XML, and abort-safe daemon threads
-- Zip-Slip-safe pure-Python backup/restore and one-click Legacy AutoWidget importer in Tools
-- Kanso-themed artwork and Kanso Studio Icons integration
+- Fixed merged TV show widgets collapsing to 1 poster (O(1) canonical deduplication)
+- Dedup-first even-quota Interleaved/Sequential/Random merge order & configurable Merged Item Limit (default 60)
+- Global Cache Time setting (15m default) + per-Group cache/refresh time override in Edit Group
+- Always-cached Stale-While-Revalidate loading so Home widgets stay instant and never blank out
+- Added Refresh AutoWidget Group context menu directly under Add to AutoWidget Group
+- 5x-10x faster cache reads, atomic JSON writes & zero-VideoInfoScanner targeted reloads

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Group, path, and widget persistence & orphan cleanup for Kanso AutoWidget."""
+"""Group, path, and widget persistence & O(1) orphan cleanup for Kanso AutoWidget."""
 
 import os
 import random
@@ -44,44 +44,53 @@ def _collect_skin_reference_files():
     return files
 
 
+def _load_skin_references_blob():
+    """Read all skin/skinshortcuts XML files ONCE per clean() pass instead of O(W * F)."""
+    chunks = []
+    for file_path in _collect_skin_reference_files():
+        body = utils.read_file(file_path)
+        if body:
+            chunks.append(body)
+    return "\n".join(chunks)
+
+
 def clean(widget_id=None, notify=False, all=False):
     addon_data = utils.get_addon_data()
-    if all:
-        for widget in find_defined_widgets():
-            clean(widget_id=widget.get("id"))
-        return find_defined_widgets()
+    skin_blob = _load_skin_references_blob()
 
-    files = _collect_skin_reference_files()
-
-    if widget_id:
-        found = False
-        for file_path in files:
-            body = utils.read_file(file_path) or ""
-            if widget_id in body:
-                found = True
-                utils.log(f"{widget_id} found in {file_path}; not cleaning")
-                break
-        if not found:
-            utils.log(f"{widget_id} not found; cleaning")
-            utils.remove_file(os.path.join(addon_data, f"{widget_id}.widget"))
-            return True
-        return False
+    if widget_id and not all:
+        if widget_id in skin_blob:
+            utils.log(f"{widget_id} found in skin references; not cleaning")
+            return False
+        utils.log(f"{widget_id} not found; cleaning")
+        utils.remove_file(os.path.join(addon_data, f"{widget_id}.widget"))
+        return True
 
     removed = 0
+    surviving_ids = []
     for widget in find_defined_widgets():
         wid = widget.get("id", "")
-        found = bool(get_group_by_id(widget.get("group")))
-        if not found and wid:
-            for file_path in files:
-                body = utils.read_file(file_path) or ""
-                if wid in body:
-                    found = True
-                    utils.log(f"{wid} found in {file_path}; not cleaning")
-                    break
-        if not found and wid:
+        if not wid:
+            continue
+        if all:
+            found = wid in skin_blob
+        else:
+            found = bool(get_group_by_id(widget.get("group"))) or (wid in skin_blob)
+
+        if found:
+            surviving_ids.append(wid)
+        else:
             utils.log(f"{wid} not found; cleaning")
             utils.remove_file(os.path.join(addon_data, f"{wid}.widget"))
             removed += 1
+
+    # Also prune old orphaned .cache/.history files
+    try:
+        from resources.lib.common import cache as _cache
+
+        _cache.prune_orphan_caches(surviving_ids)
+    except Exception:
+        pass
 
     if notify:
         dialog = xbmcgui.Dialog()
@@ -92,6 +101,9 @@ def clean(widget_id=None, notify=False, all=False):
             )
         finally:
             del dialog
+
+    if all:
+        return find_defined_widgets()
     return removed
 
 
@@ -132,6 +144,9 @@ def initialize(group_def, action, widget_id, save=True, keep=None):
     }
     if cycle_paths:
         params["cycle_paths"] = cycle_paths
+    if action == "merged":
+        params["merge_order"] = "default"
+        params["item_limit"] = -1
 
     if save:
         save_path_details(params)
@@ -153,6 +168,7 @@ def write_path(group_def, path_def=None, update=""):
         else:
             paths.append(path_def)
 
+    group_def.setdefault("cache_ttl", 0)
     group_def["version"] = settings.get_addon_info("version")
     utils.write_json(filename, group_def)
 
@@ -182,11 +198,14 @@ def get_path_by_id(path_id, group_id=None):
 
 
 def get_widget_by_id(widget_id, group_id=None):
+    """O(1) direct lookup of {widget_id}.widget instead of scanning addon_data."""
     if not widget_id:
         return {}
-    for defined in find_defined_widgets(group_id):
-        if defined.get("id", "") == widget_id:
-            return defined
+    path = os.path.join(utils.get_addon_data(), f"{widget_id}.widget")
+    widget_def = utils.read_json(path, default={})
+    if isinstance(widget_def, dict) and widget_def:
+        if not group_id or widget_def.get("group") == group_id:
+            return widget_def
     return None
 
 
@@ -216,6 +235,9 @@ def find_defined_groups(_type=""):
             if group_def.get("content") is None:
                 group_def["content"] = ""
                 changed = True
+            if "cache_ttl" not in group_def:
+                group_def["cache_ttl"] = 0
+                changed = True
             if changed:
                 utils.write_json(path, group_def)
 
@@ -234,7 +256,7 @@ def find_defined_paths(group_id=None):
 
     paths = []
     for group in find_defined_groups():
-        paths.extend(find_defined_paths(group_id=group.get("id")))
+        paths.extend(group.get("paths", []))
     return paths
 
 

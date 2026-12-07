@@ -12,6 +12,7 @@ from resources.lib import menu
 from resources.lib import refresh
 from resources.lib.common import cache
 from resources.lib.common import directory
+from resources.lib.common import settings
 from resources.lib.common import utils
 
 
@@ -87,8 +88,14 @@ def dispatch(_handle, _params):
             refresh.refresh_paths()
         else:
             refresh.refresh(widget_id, force=True, single=True)
+    elif mode == "refresh_group":
+        refresh.refresh_group(group_id=group or None, notify=True)
     elif mode == "tools":
         is_dir, category, is_type = menu.tools_menu()
+    elif mode == "status":
+        menu.show_cache_status()
+    elif mode == "settings":
+        settings.open_settings()
     elif mode == "force":
         refresh.refresh_paths(notify=True, force=True)
     elif mode == "skindebug":
@@ -102,10 +109,10 @@ def dispatch(_handle, _params):
             edit.remove_widget(widget_id, over=True)
             utils.update_container(True)
     elif mode == "clear_cache":
-        if not target:
+        if not target and not widget_id:
             cache.clear_cache()
         else:
-            cache.clear_cache(target)
+            cache.clear_cache(target=target or None, widget_id=widget_id or None)
     elif mode == "set_color":
         utils.set_color(setting=True)
     elif mode == "import_legacy":
