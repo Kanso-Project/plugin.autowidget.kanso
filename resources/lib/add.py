@@ -222,6 +222,7 @@ def add_group(target, group_name=""):
                 "content": "",
                 "cache_ttl": 0,
                 "hide_watched": "default",
+                "show_refresh_time": "default",
                 "sort_order": str(int(manage.highest_group_sort_order()) + 1),
             }
             utils.write_json(filename, group_def)

@@ -98,6 +98,30 @@ def _resolve_hide_watched(group_def=None):
     return settings.get_setting_bool("widgets.hide_watched", default=False)
 
 
+def _resolve_show_refresh_time(group_def=None):
+    """Resolve Show Last Refresh Time (per-group override > global widgets.show_refresh_time setting)."""
+    if isinstance(group_def, dict):
+        override = group_def.get("show_refresh_time")
+        if isinstance(override, bool):
+            return override
+        val = str(override or "default").strip().lower()
+        if val == "true":
+            return True
+        if val == "false":
+            return False
+    return settings.get_setting_bool("widgets.show_refresh_time", default=False)
+
+
+def _format_title_with_refresh(title, ts):
+    """Append localized last-refresh timestamp to a group/widget title when available."""
+    base = str(title or "")
+    formatted = utils.format_refresh_time(ts)
+    if not formatted:
+        return base, ""
+    template = utils.get_string(30256) or "{} - Updated {}"
+    return template.format(base, formatted), formatted
+
+
 def _resolve_page_size(widget_def):
     override = widget_def.get("page_size") if isinstance(widget_def, dict) else None
     if override is not None:
@@ -196,6 +220,12 @@ def my_groups_menu():
             group_type = group.get("type", "widget")
             path_count = len(group.get("paths") or [])
             display_title = f"{group_name} ({path_count})" if path_count else group_name
+            props = {"autoGroup": group_id}
+            if _resolve_show_refresh_time(group):
+                ts = cache.get_group_last_refresh(group)
+                display_title, fmt_ts = _format_title_with_refresh(display_title, ts)
+                if fmt_ts:
+                    props["autoLastRefresh"] = fmt_ts
             cm = _create_group_context_items(group_id, group_type, idx, len(groups))
 
             directory.add_menu_item(
@@ -206,7 +236,7 @@ def my_groups_menu():
                 or utils.get_art("folder-shortcut" if group_type == "shortcut" else "folder-sync"),
                 cm=cm,
                 isFolder=True,
-                props={"autoGroup": group_id},
+                props=props,
             )
     else:
         directory.add_menu_item(
@@ -315,7 +345,12 @@ def group_menu(group_id):
     if _window != "home" and (paths or group_type == "shortcut"):
         _create_action_items(group_def, _id)
 
-    return True, group_name, content
+    category_title = group_name
+    if _resolve_show_refresh_time(group_def):
+        category_title, _ = _format_title_with_refresh(
+            group_name, cache.get_group_last_refresh(group_def)
+        )
+    return True, category_title, content
 
 
 def active_widgets_menu():
@@ -382,6 +417,14 @@ def active_widgets_menu():
 
             if not group_def:
                 title = f"{widget_id} - [COLOR firebrick]{utils.get_string(30048)}[/COLOR]"
+            elif _resolve_show_refresh_time(group_def):
+                p_ids = (
+                    [p.get("id", "") if isinstance(p, dict) else p for p in path_id]
+                    if isinstance(path_id, list)
+                    else ([path_id] if isinstance(path_id, str) and path_id else None)
+                )
+                ts = cache.get_group_last_refresh(group_def, path_ids=p_ids)
+                title, _ = _format_title_with_refresh(title, ts)
 
             directory.add_menu_item(
                 title=title,
@@ -593,14 +636,28 @@ def show_path(
             seed=_widget_sort_seed(widget_id, widget_def),
         )
 
+    show_refresh_time = _resolve_show_refresh_time(resolved_group)
+    last_refresh_ts = cache.get_path_last_refresh(path) or cache.get_group_last_refresh(resolved_group)
+    formatted_refresh = utils.format_refresh_time(last_refresh_ts)
+    display_label = (
+        _format_title_with_refresh(path_label, last_refresh_ts)[0]
+        if show_refresh_time and formatted_refresh
+        else path_label
+    )
+    if formatted_refresh:
+        utils.set_property(f"kanso.autowidget-{widget_id}-last_refresh", formatted_refresh)
+
     def _base_props():
-        return {
-            "autoLabel": path_label,
+        props = {
+            "autoLabel": display_label,
             "autoID": widget_id,
             "autoAction": action,
             "autoCache": path_hash,
             "autoGroup": group_id,
         }
+        if formatted_refresh:
+            props["autoLastRefresh"] = formatted_refresh
+        return props
 
     # Local Virtual Paging (#133) for unpaged lists when page_size > 0
     use_virtual_paging = (
@@ -690,7 +747,7 @@ def show_path(
                     group_ttl_minutes=group_ttl_minutes,
                 )
 
-    return titles, path_label, content
+    return titles, display_label, content
 
 
 def _resolve_pvr_action(raw_file, filetype=""):
@@ -1073,27 +1130,44 @@ def merged_path(group_id, widget_id):
                 item_getter=lambda pair: pair[1],
             )
 
+        show_refresh_time = _resolve_show_refresh_time(group_def)
+        last_refresh_ts = cache.get_group_last_refresh(group_def, path_ids=resolved_ids)
+        formatted_refresh = utils.format_refresh_time(last_refresh_ts)
+        display_group_name = (
+            _format_title_with_refresh(group_name, last_refresh_ts)[0]
+            if show_refresh_time and formatted_refresh
+            else group_name
+        )
+        if formatted_refresh:
+            utils.set_property(f"kanso.autowidget-{widget_id}-last_refresh", formatted_refresh)
+
         if selected:
             for entry, file_item in selected:
                 properties = {
                     "autoLabel": entry["label"],
+                    "autoGroupLabel": display_group_name,
                     "autoID": widget_id,
                     "autoAction": "merged",
                     "autoCache": entry["path_hash"],
                     "autoGroup": group_id,
                 }
+                if formatted_refresh:
+                    properties["autoLastRefresh"] = formatted_refresh
                 _render_file_item(file_item, entry["path"], properties)
 
             if show_next == 2:
                 for entry, next_item in next_page_entries:
                     properties = {
                         "autoLabel": entry["label"],
+                        "autoGroupLabel": display_group_name,
                         "autoID": widget_id,
                         "autoAction": "merged",
                         "autoCache": entry["path_hash"],
                         "autoGroup": group_id,
                         "specialsort": "bottom",
                     }
+                    if formatted_refresh:
+                        properties["autoLastRefresh"] = formatted_refresh
                     label = f"{utils.get_string(30132)} - {entry['label']}"
                     directory.add_menu_item(
                         title=label,
@@ -1113,16 +1187,19 @@ def merged_path(group_id, widget_id):
             entry, hold_item = holding_entries[0]
             properties = {
                 "autoLabel": entry["label"],
+                "autoGroupLabel": display_group_name,
                 "autoID": widget_id,
                 "autoAction": "merged",
                 "autoCache": entry["path_hash"],
                 "autoGroup": group_id,
             }
+            if formatted_refresh:
+                properties["autoLastRefresh"] = formatted_refresh
             _render_file_item(hold_item, entry["path"], properties)
 
         # Preserve majority (or first valid) content type across merged lists
         content_type = Counter(content_votes).most_common(1)[0][0] if content_votes else None
-        return True, group_name, content_type
+        return True, display_group_name, content_type
 
     directory.add_menu_item(title=30044, art=utils.get_art("information-outline"), isFolder=True)
     return True, group_name, None
