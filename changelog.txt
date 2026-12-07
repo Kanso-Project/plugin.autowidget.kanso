@@ -1,3 +1,8 @@
+[B]1.1.1[/B]
+- Fixed unexpected "Choose Paths to Merge" popup after add-on updates/restarts: RefreshService startup and Active Widgets no longer delete .widget files, and Home screen rendering auto-initializes missing merged .widget files silently instead of opening a modal dialog
+- Hardened manual Clean Old Widget Files to scan script-skinshortcuts-includes.xml, script.skinshortcuts subdirectories, and guisettings.xml with a fail-safe guard refusing deletion if skin references are unreadable
+- Fixed CPythonInvoker SwigDirector_Monitor/SwigDirector_Player circular reference cleanup on service shutdown and eliminated thread wait on context_refresh_group.py via synchronous JSON-RPC NotifyAll
+
 [B]1.1.0[/B]
 - Fixed merged TV show widgets collapsing to 1 poster when Kodi returns empty showtitle; replaced O(N^2) dedup with O(1) canonical DedupeTracker (uniqueid, imdbnumber, normalized title+year, prefer_episodes)
 - Added dedup-first even-quota merging (Interleaved default, Sequential, Random) & configurable Merged Widget Item Limit (default 60, 0 = Unlimited) globally and per-widget

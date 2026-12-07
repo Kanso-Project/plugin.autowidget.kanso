@@ -795,3 +795,60 @@ def test_context_refresh_group_order_and_zero_videoinfoscanner(kodi_env):
     assert "merge_order" in joined_w
     assert "item_limit" in joined_w
 
+
+def test_v111_never_deletes_widgets_on_startup_or_pops_modal_on_home(kodi_env):
+    """Regression for 10.13.0.16 v1.1.0 upgrade: service startup must NEVER wipe .widget files or pop modal on Home."""
+    from resources.lib import manage
+    from resources.lib import menu
+    from resources.lib import refresh
+    from resources.lib.common import cache
+
+    group_def = {
+        "id": "trending-persist",
+        "label": "Trending",
+        "type": "widget",
+        "paths": [
+            {"id": "p1", "label": "List 1", "file": {"file": "plugin://ex/1", "filetype": "directory"}},
+            {"id": "p2", "label": "List 2", "file": {"file": "plugin://ex/2", "filetype": "directory"}},
+        ],
+    }
+    manage.write_path(group_def)
+    wid = "wid-must-survive"
+    manage.initialize(group_def, "merged", wid, keep=[0, 1])
+
+    # 1. RefreshService startup with zero readable skin XMLs MUST NOT delete wid
+    svc = refresh.RefreshService(start_loop=False)
+    try:
+        assert manage.get_widget_by_id(wid) is not None
+    finally:
+        kodi_env.abort_requested = True
+        svc.cleanup()
+        assert svc.player is None
+
+    # 2. Active Widgets & fail-safe manual clean MUST NOT delete wid when skin refs are unreadable
+    kodi_env.abort_requested = False
+    menu.active_widgets_menu()
+    assert manage.get_widget_by_id(wid) is not None
+    assert manage.clean(notify=False, all=False) == 0
+    assert manage.get_widget_by_id(wid) is not None
+
+    # 3. Even if a merged .widget file is missing while rendering on Home, NEVER pop dialog.multiselect!
+    os.remove(kodi_env.translate_path(os.path.join(kodi_env.profile_dir, f"{wid}.widget")))
+    multiselect_called = {"count": 0}
+
+    def fail_if_modal(*args, **kwargs):
+        multiselect_called["count"] += 1
+        raise AssertionError("Modal Choose Paths to Merge must NEVER open on Home screen!")
+
+    kodi_env.dialog_responses["multiselect"] = fail_if_modal
+    kodi_env.conditions["Window.IsVisible(home)"] = True
+    cache.cache_expiry("plugin://ex/1", wid, add={"result": {"files": [{"label": "Show 1", "type": "tvshow"}]}})
+    cache.cache_expiry("plugin://ex/2", wid, add={"result": {"files": [{"label": "Show 2", "type": "tvshow"}]}})
+
+    kodi_env.directory_items.clear()
+    menu.merged_path("trending-persist", wid)
+    assert multiselect_called["count"] == 0
+    assert len(kodi_env.directory_items) == 2
+    assert manage.get_widget_by_id(wid) is not None
+
+

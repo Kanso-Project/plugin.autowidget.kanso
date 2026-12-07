@@ -26,21 +26,49 @@ def _collect_skin_reference_files():
     addons = utils.call_jsonrpc(params)
     if isinstance(addons, dict) and "error" not in addons:
         for addon in addons.get("result", {}).get("addons", []):
-            profile = settings.get_addon_info("profile", addon=addon.get("addonid"))
+            aid = addon.get("addonid")
+            profile = settings.get_addon_info("profile", addon=aid)
             if profile:
                 path = os.path.join(profile, "settings.xml")
                 if xbmcvfs.exists(path):
                     files.append(path)
+            skin_root = settings.get_addon_info("path", addon=aid)
+            if skin_root:
+                for sub in ("1080i", "xml", "720p"):
+                    inc = os.path.join(skin_root, sub, "script-skinshortcuts-includes.xml")
+                    if xbmcvfs.exists(inc):
+                        files.append(inc)
 
-    skin_shortcuts = _get_skin_shortcuts_dir()
+    # Also check active skin's script-skinshortcuts-includes.xml via special://skin/
+    for sub in ("1080i", "xml", "720p"):
+        inc = f"special://skin/{sub}/script-skinshortcuts-includes.xml"
+        if xbmcvfs.exists(inc) and inc not in files:
+            files.append(inc)
+
+    # Scan script.skinshortcuts userdata (root and subdirectories)
+    skin_shortcuts = _get_skin_shortcuts_dir() or "special://profile/addon_data/script.skinshortcuts/"
     if skin_shortcuts and xbmcvfs.exists(skin_shortcuts):
         try:
-            shortcut_files = xbmcvfs.listdir(skin_shortcuts)[1]
+            dirs, shortcut_files = xbmcvfs.listdir(skin_shortcuts)
         except Exception:
-            shortcut_files = []
+            dirs, shortcut_files = [], []
         for xml in shortcut_files:
             if xml.endswith((".xml", ".properties")):
                 files.append(os.path.join(skin_shortcuts, xml))
+        for subdir in dirs:
+            sub_path = os.path.join(skin_shortcuts, subdir)
+            try:
+                sub_files = xbmcvfs.listdir(sub_path)[1]
+            except Exception:
+                sub_files = []
+            for xml in sub_files:
+                if xml.endswith((".xml", ".properties")):
+                    files.append(os.path.join(sub_path, xml))
+
+    guisettings = "special://profile/guisettings.xml"
+    if xbmcvfs.exists(guisettings):
+        files.append(guisettings)
+
     return files
 
 
@@ -57,6 +85,19 @@ def _load_skin_references_blob():
 def clean(widget_id=None, notify=False, all=False):
     addon_data = utils.get_addon_data()
     skin_blob = _load_skin_references_blob()
+
+    # Fail-safe: if no skin reference files could be read at all, NEVER wipe user widgets
+    if not skin_blob.strip():
+        utils.log("No skin reference files readable; skipping destructive widget clean", "warning")
+        if notify:
+            dialog = xbmcgui.Dialog()
+            try:
+                dialog.notification(utils.ADDON_NAME, utils.get_string(30105).format("No"))
+            finally:
+                del dialog
+        if all:
+            return find_defined_widgets()
+        return False if widget_id else 0
 
     if widget_id and not all:
         if widget_id in skin_blob:
