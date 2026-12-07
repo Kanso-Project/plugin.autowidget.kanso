@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="plugin.autowidget.kanso" name="Kanso AutoWidget" version="1.2.3" provider-name="Kanso Project">
+<addon id="plugin.autowidget.kanso" name="Kanso AutoWidget" version="1.2.4" provider-name="Kanso Project">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.pil" version="5.1.0"/>
@@ -46,10 +46,9 @@
         <license>LGPL-3.0-or-later</license>
         <website>https://kanso-project.github.io/</website>
         <source>https://github.com/Kanso-Project/plugin.autowidget.kanso</source>
-        <news>v1.2.3
-- Made Home screen widget titles 100% live and dynamic via Window(10000).Property(kanso.autowidget-&lt;id&gt;-title) (auto-bound when adding widgets in Skin Settings)
-- Live Home titles update instantly on startup, cache refresh (zero flicker), cycling rotation, group rename, or Show Last Refresh Time toggles
-- Also populates autoLabel with refresh time on merged widgets and keeps Skin Settings group picker clean (no static baked timestamps)</news>
+        <news>v1.2.4
+- Fixed missing/blank text labels on Group Actions (Static, Cycling, Merged) in Kodi 21/22 skins by restoring plain readable ListItem labels in _create_action_items()
+- Preserved live Window(10000).Property(kanso.autowidget-&lt;id&gt;-title) and -last_refresh updates for Home screen widgets on startup, cache refresh, cycling, and setting toggles</news>
         <assets>
             <icon>resources/media/icon.png</icon>
             <fanart>resources/media/fanart.jpg</fanart>
