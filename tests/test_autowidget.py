@@ -1511,17 +1511,24 @@ def test_v123_live_dynamic_homescreen_widget_titles(kodi_env):
     menu.group_menu("grp-live-title")
     action_items = [item for item in kodi_env.directory_items if "mode=path&action=" in item[1]]
     assert len(action_items) == 3
+    labels = [li.label for _, _, li, _ in action_items]
+    assert labels == ["Trending (Static)", "Trending (Cycling)", "Trending (Merged)"]
     seen_ids = set()
     for _, url, li, _ in action_items:
-        assert li.label.startswith("$INFO[Window(10000).Property(kanso.autowidget-")
-        assert li.label.endswith("-title)]")
-        prop_name = li.label[len("$INFO[Window(10000).Property("):-len(")]")]
-        wid = prop_name[len("kanso.autowidget-"):-len("-title")]
-        seen_ids.add(wid)
-        assert f"id={wid}" in url
-        # Picker display text is pre-populated in Window(10000) so Skin Settings never looks blank
-        assert "Trending" in kodi_env.window_props.get(prop_name, "")
+        assert "$INFO[" not in li.label
+        # Distinct widget IDs per action URL
+        m_id = [part.split("=", 1)[1] for part in url.split("?", 1)[1].split("&") if part.startswith("id=")]
+        assert len(m_id) == 1 and m_id[0]
+        seen_ids.add(m_id[0])
     assert len(seen_ids) == 3
+
+    # Also verify plain readable action labels in normal Kodi media browsing (_window == "media")
+    kodi_env.conditions["Window.IsMedia"] = True
+    kodi_env.infolabels["Window.Property(xmlfile)"] = "MyPrograms.xml"
+    kodi_env.directory_items.clear()
+    menu.group_menu("grp-live-title")
+    media_action_labels = [li.label for _, url, li, _ in kodi_env.directory_items if "mode=path&action=" in url]
+    assert media_action_labels == ["Trending (Static)", "Trending (Cycling)", "Trending (Merged)"]
 
     # 2. Once widget is created, toggling show_refresh_time updates Window(10000) title property LIVE!
     manage.initialize(group_def, "merged", "wid-live-merged", keep=[0])
