@@ -212,6 +212,7 @@ def root_menu():
 
 
 def my_groups_menu():
+    _window = utils.get_active_window()
     groups = manage.find_defined_groups()
     if groups:
         for idx, group in enumerate(groups):
@@ -221,7 +222,8 @@ def my_groups_menu():
             path_count = len(group.get("paths") or [])
             display_title = f"{group_name} ({path_count})" if path_count else group_name
             props = {"autoGroup": group_id}
-            if _resolve_show_refresh_time(group):
+            # Never bake static refresh timestamps into Skin Settings picker dialogs
+            if _window != "dialog" and _resolve_show_refresh_time(group):
                 ts = cache.get_group_last_refresh(group)
                 display_title, fmt_ts = _format_title_with_refresh(display_title, ts)
                 if fmt_ts:
@@ -636,16 +638,20 @@ def show_path(
             seed=_widget_sort_seed(widget_id, widget_def),
         )
 
-    show_refresh_time = _resolve_show_refresh_time(resolved_group)
-    last_refresh_ts = cache.get_path_last_refresh(path) or cache.get_group_last_refresh(resolved_group)
-    formatted_refresh = utils.format_refresh_time(last_refresh_ts)
-    display_label = (
-        _format_title_with_refresh(path_label, last_refresh_ts)[0]
-        if show_refresh_time and formatted_refresh
-        else path_label
+    display_label, formatted_refresh = refresh.sync_widget_title_property(
+        widget_id, widget_def=widget_def, group_def=resolved_group
     )
-    if formatted_refresh:
-        utils.set_property(f"kanso.autowidget-{widget_id}-last_refresh", formatted_refresh)
+    if not display_label:
+        show_refresh_time = _resolve_show_refresh_time(resolved_group)
+        last_refresh_ts = cache.get_path_last_refresh(path) or cache.get_group_last_refresh(resolved_group)
+        formatted_refresh = utils.format_refresh_time(last_refresh_ts)
+        display_label = (
+            _format_title_with_refresh(path_label, last_refresh_ts)[0]
+            if show_refresh_time and formatted_refresh
+            else path_label
+        )
+        if formatted_refresh:
+            utils.set_property(f"kanso.autowidget-{widget_id}-last_refresh", formatted_refresh)
 
     def _base_props():
         props = {
@@ -1131,20 +1137,26 @@ def merged_path(group_id, widget_id):
             )
 
         show_refresh_time = _resolve_show_refresh_time(group_def)
-        last_refresh_ts = cache.get_group_last_refresh(group_def, path_ids=resolved_ids)
-        formatted_refresh = utils.format_refresh_time(last_refresh_ts)
-        display_group_name = (
-            _format_title_with_refresh(group_name, last_refresh_ts)[0]
-            if show_refresh_time and formatted_refresh
-            else group_name
+        display_group_name, formatted_refresh = refresh.sync_widget_title_property(
+            widget_id, widget_def=widget_def, group_def=group_def
         )
-        if formatted_refresh:
-            utils.set_property(f"kanso.autowidget-{widget_id}-last_refresh", formatted_refresh)
+        if not display_group_name:
+            last_refresh_ts = cache.get_group_last_refresh(group_def, path_ids=resolved_ids)
+            formatted_refresh = utils.format_refresh_time(last_refresh_ts)
+            display_group_name = (
+                _format_title_with_refresh(group_name, last_refresh_ts)[0]
+                if show_refresh_time and formatted_refresh
+                else group_name
+            )
+            if formatted_refresh:
+                utils.set_property(f"kanso.autowidget-{widget_id}-last_refresh", formatted_refresh)
 
         if selected:
             for entry, file_item in selected:
                 properties = {
-                    "autoLabel": entry["label"],
+                    "autoLabel": (
+                        display_group_name if (show_refresh_time and formatted_refresh) else entry["label"]
+                    ),
                     "autoGroupLabel": display_group_name,
                     "autoID": widget_id,
                     "autoAction": "merged",
@@ -1158,7 +1170,9 @@ def merged_path(group_id, widget_id):
             if show_next == 2:
                 for entry, next_item in next_page_entries:
                     properties = {
-                        "autoLabel": entry["label"],
+                        "autoLabel": (
+                            display_group_name if (show_refresh_time and formatted_refresh) else entry["label"]
+                        ),
                         "autoGroupLabel": display_group_name,
                         "autoID": widget_id,
                         "autoAction": "merged",
@@ -1186,7 +1200,9 @@ def merged_path(group_id, widget_id):
             # Cold-boot only: emit at most ONE clean loading/holding tile (never 5 duplicates)
             entry, hold_item = holding_entries[0]
             properties = {
-                "autoLabel": entry["label"],
+                "autoLabel": (
+                    display_group_name if (show_refresh_time and formatted_refresh) else entry["label"]
+                ),
                 "autoGroupLabel": display_group_name,
                 "autoID": widget_id,
                 "autoAction": "merged",
@@ -1259,7 +1275,6 @@ def _create_path_context_items(group_id, path_id, idx, length, target, is_hidden
 
 
 def _create_action_items(group_def, _id):
-    refresh_prop = f"$INFO[Window(10000).Property(kanso.autowidget-{_id}-refresh)]"
     props = {"specialsort": "bottom"}
 
     group_id = group_def["id"]
@@ -1268,45 +1283,30 @@ def _create_action_items(group_def, _id):
 
     if group_type == "widget":
         directory.add_separator(title=30009, char="/", sort="bottom")
-        directory.add_menu_item(
-            title=utils.get_string(30053).format(group_name),
-            params={
-                "mode": "path",
-                "action": "static",
-                "group": group_id,
-                "id": str(_id),
-                "refresh": refresh_prop,
-            },
-            art=utils.get_art("folder"),
-            isFolder=True,
-            props=props,
+        action_specs = (
+            ("static", str(_id), utils.get_string(30053).format(group_name), "folder"),
+            ("cycling", str(uuid.uuid4()), utils.get_string(30016).format(group_name), "shuffle"),
+            ("merged", str(uuid.uuid4()), utils.get_string(30065).format(group_name), "merge"),
         )
-        directory.add_menu_item(
-            title=utils.get_string(30016).format(group_name),
-            params={
-                "mode": "path",
-                "action": "cycling",
-                "group": group_id,
-                "id": str(_id),
-                "refresh": refresh_prop,
-            },
-            art=utils.get_art("shuffle"),
-            isFolder=True,
-            props=props,
-        )
-        directory.add_menu_item(
-            title=utils.get_string(30065).format(group_name),
-            params={
-                "mode": "path",
-                "action": "merged",
-                "group": group_id,
-                "id": str(_id),
-                "refresh": refresh_prop,
-            },
-            art=utils.get_art("merge"),
-            isFolder=True,
-            props=props,
-        )
+        for act_name, wid, picker_label, icon_name in action_specs:
+            # Pre-populate the Window(10000) title property so Skin Settings renders the readable
+            # label while saving the dynamic $INFO[...] token as the Home screen widget title.
+            title_prop_key = f"kanso.autowidget-{wid}-title"
+            utils.set_property(title_prop_key, picker_label)
+            refresh_prop = f"$INFO[Window(10000).Property(kanso.autowidget-{wid}-refresh)]"
+            directory.add_menu_item(
+                title=f"$INFO[Window(10000).Property({title_prop_key})]",
+                params={
+                    "mode": "path",
+                    "action": act_name,
+                    "group": group_id,
+                    "id": wid,
+                    "refresh": refresh_prop,
+                },
+                art=utils.get_art(icon_name),
+                isFolder=True,
+                props=props,
+            )
     elif group_type == "shortcut":
         directory.add_menu_item(
             title=30196,

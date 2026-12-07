@@ -226,6 +226,7 @@ class RefreshService(xbmc.Monitor):
         utils.ensure_addon_data()
         self._update_properties()
         self._clean_widgets()
+        sync_all_widget_title_properties()
         self.queue = OrderedSetQueue()
         self._workers = []
         for _ in range(worker_count):
@@ -238,6 +239,7 @@ class RefreshService(xbmc.Monitor):
     def onSettingsChanged(self):
         settings.clear_cache()
         self._update_properties()
+        sync_all_widget_title_properties()
 
     def _update_properties(self):
         for setting_id, prop_name in _PROPERTY_MAP:
@@ -418,6 +420,14 @@ class RefreshService(xbmc.Monitor):
             if self.abortRequested():
                 break
 
+            # Always update live Home widget title/refresh-time properties in place (zero flicker)
+            bound_widgets = set(cache.widgets_for_path(path))
+            if widget_id:
+                bound_widgets.add(widget_id)
+            bound_widgets.update(affected_widgets)
+            for bwid in bound_widgets:
+                sync_widget_title_property(bwid)
+
             if affected_widgets:
                 with self._refresh_lock:
                     if not self._pending_refresh_widgets:
@@ -454,9 +464,120 @@ class RefreshService(xbmc.Monitor):
             cache.push_cache_queue(path)
 
 
+def resolve_show_refresh_time(group_def=None):
+    """Resolve Show Last Refresh Time (per-group override > global widgets.show_refresh_time)."""
+    if isinstance(group_def, dict):
+        override = group_def.get("show_refresh_time")
+        if isinstance(override, bool):
+            return override
+        val = str(override or "default").strip().lower()
+        if val == "true":
+            return True
+        if val == "false":
+            return False
+    return settings.get_setting_bool("widgets.show_refresh_time", default=False)
+
+
+def format_title_with_refresh(title, ts):
+    """Append localized last-refresh timestamp to a group/widget title when available."""
+    base = str(title or "")
+    formatted = utils.format_refresh_time(ts)
+    if not formatted:
+        return base, ""
+    template = utils.get_string(30256) or "{} - Updated {}"
+    return template.format(base, formatted), formatted
+
+
+def sync_widget_title_property(widget_id, widget_def=None, group_def=None):
+    """Update live Window(10000) title & last_refresh properties for a widget on the Home screen."""
+    if not widget_id:
+        return "", ""
+    wdef = widget_def if isinstance(widget_def, dict) else manage.get_widget_by_id(widget_id)
+    if not isinstance(wdef, dict) or not wdef:
+        return "", ""
+
+    gid = wdef.get("group")
+    gdef = group_def if isinstance(group_def, dict) else (manage.get_group_by_id(gid) if gid else {})
+    if not isinstance(gdef, dict) or not gdef:
+        return "", ""
+
+    action = str(wdef.get("action") or "")
+    group_name = str(gdef.get("label") or "")
+    paths = gdef.get("paths") or []
+    path_map = {p.get("id"): p for p in paths if isinstance(p, dict)}
+
+    if action == "merged":
+        base_title = group_name
+        raw_pids = wdef.get("path") if isinstance(wdef.get("path"), list) else []
+        pids = [p.get("id", "") if isinstance(p, dict) else p for p in raw_pids]
+        ts = cache.get_group_last_refresh(gdef, path_ids=pids or None)
+    else:
+        pid = wdef.get("path")
+        if isinstance(pid, dict):
+            pid = pid.get("id", "")
+        pdef = path_map.get(pid)
+        base_title = str(pdef.get("label") or group_name) if isinstance(pdef, dict) else group_name
+        raw_url = (pdef.get("file") or {}).get("file", "") if isinstance(pdef, dict) else ""
+        ts = (cache.get_path_last_refresh(raw_url) if raw_url else 0.0) or cache.get_group_last_refresh(gdef)
+
+    show_rt = resolve_show_refresh_time(gdef)
+    formatted_time = utils.format_refresh_time(ts)
+    display_title = (
+        format_title_with_refresh(base_title, ts)[0]
+        if show_rt and formatted_time
+        else base_title
+    )
+
+    utils.set_property(skin_string_pattern.format(widget_id, "title"), display_title)
+    if formatted_time:
+        utils.set_property(skin_string_pattern.format(widget_id, "last_refresh"), formatted_time)
+    else:
+        utils.clear_property(skin_string_pattern.format(widget_id, "last_refresh"))
+
+    if gid:
+        grp_ts = cache.get_group_last_refresh(gdef)
+        grp_title = (
+            format_title_with_refresh(group_name, grp_ts)[0]
+            if show_rt and grp_ts > 0
+            else group_name
+        )
+        utils.set_property(f"kanso.autowidget-group-{gid}-title", grp_title)
+
+    return display_title, formatted_time
+
+
+def sync_all_widget_title_properties(group_id=None):
+    """Synchronize live Window(10000) title properties for all active widgets and groups."""
+    groups = (
+        [manage.get_group_by_id(group_id)]
+        if group_id
+        else manage.find_defined_groups()
+    )
+    group_map = {g["id"]: g for g in groups if isinstance(g, dict) and g.get("id")}
+
+    for gid, gdef in group_map.items():
+        group_name = str(gdef.get("label") or "")
+        show_rt = resolve_show_refresh_time(gdef)
+        grp_ts = cache.get_group_last_refresh(gdef)
+        grp_title = (
+            format_title_with_refresh(group_name, grp_ts)[0]
+            if show_rt and grp_ts > 0
+            else group_name
+        )
+        utils.set_property(f"kanso.autowidget-group-{gid}-title", grp_title)
+
+    for wdef in manage.find_defined_widgets(group_id):
+        wid = wdef.get("id")
+        if wid:
+            sync_widget_title_property(
+                wid, widget_def=wdef, group_def=group_map.get(wdef.get("group"))
+            )
+
+
 def _update_strings(widget_def):
     refresh_prop = skin_string_pattern.format(widget_def["id"], "refresh")
     utils.set_property(refresh_prop, str(time.time()))
+    sync_widget_title_property(widget_def["id"], widget_def=widget_def)
     utils.log(
         f"Refreshing widget {widget_def['id']} to display {widget_def.get('path')}",
         "debug",

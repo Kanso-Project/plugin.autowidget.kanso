@@ -1,4 +1,5 @@
-Kanso AutoWidget v1.2.2
+Kanso AutoWidget v1.2.3
 ================================
-- Added "Show Last Refresh Time Next to Group Title" in Settings & per-Group in Edit Group
-- Displays last refresh time across My Groups, Active Widgets & Home widget headers
+- Live dynamic Home widget titles via Window(10000).Property(kanso.autowidget-<id>-title)
+- Instant zero-flicker refresh-time updates on startup, cache refresh, cycling & setting toggles
+- Clean Skin Settings picker (no static baked timestamps)
