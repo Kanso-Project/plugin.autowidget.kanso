@@ -1468,14 +1468,87 @@ def test_v122_show_last_refresh_time_global_and_per_group(kodi_env):
     kodi_env.dialog_responses["select"] = 1  # Enabled -> "true"
     assert edit._get_value(grp_edit, "show_refresh_time") == "true"
 
-    # Unchanged cache_and_update still returns wid-rt-merged because show_refresh_time is True
+    # Unchanged cache_and_update does not force needless poster reload; live title property updates in-place
     kodi_env.jsonrpc_handler = lambda req: (
         {"result": {"files": [{"label": "Show 1", "type": "tvshow"}]}}
         if req.get("method") == "Files.GetDirectory"
         else None
     )
-    notified = cache.cache_and_update("plugin://ex/rt1", "wid-rt-merged", None)
-    assert "wid-rt-merged" in notified
+    assert cache.cache_and_update("plugin://ex/rt1", "wid-rt-merged", None) == []
+    assert kodi_env.window_props.get("kanso.autowidget-wid-rt-merged-title", "").startswith("Trending - Updated ")
+
+
+def test_v123_live_dynamic_homescreen_widget_titles(kodi_env):
+    """Widget creation emits live $INFO[Window(10000).Property(...)] titles that update dynamically."""
+    from resources.lib import manage
+    from resources.lib import menu
+    from resources.lib import refresh
+    from resources.lib.common import cache
+
+    group_def = {
+        "id": "grp-live-title",
+        "label": "Trending",
+        "type": "widget",
+        "show_refresh_time": "default",
+        "paths": [
+            {"id": "p1", "label": "This Season", "file": {"file": "plugin://ex/live1", "filetype": "directory"}},
+        ],
+    }
+    manage.write_path(group_def)
+
+    # 1. Skin Settings dialog picker: my_groups_menu omits static baked timestamp;
+    #    _create_action_items emits distinct UUIDs with live $INFO[Window(10000).Property(...)] titles
+    kodi_env.settings["widgets.show_refresh_time"] = "true"
+    cache.cache_expiry("plugin://ex/live1", "wid-seed", add={"result": {"files": [{"label": "Show A", "type": "tvshow"}]}})
+
+    kodi_env.conditions["Window.IsMedia"] = False
+    kodi_env.infolabels["Window.Property(xmlfile)"] = "DialogSelect.xml"
+    kodi_env.directory_items.clear()
+    menu.my_groups_menu()
+    assert any(li.label == "Trending (1)" for _, _, li, _ in kodi_env.directory_items)
+
+    kodi_env.directory_items.clear()
+    menu.group_menu("grp-live-title")
+    action_items = [item for item in kodi_env.directory_items if "mode=path&action=" in item[1]]
+    assert len(action_items) == 3
+    seen_ids = set()
+    for _, url, li, _ in action_items:
+        assert li.label.startswith("$INFO[Window(10000).Property(kanso.autowidget-")
+        assert li.label.endswith("-title)]")
+        prop_name = li.label[len("$INFO[Window(10000).Property("):-len(")]")]
+        wid = prop_name[len("kanso.autowidget-"):-len("-title")]
+        seen_ids.add(wid)
+        assert f"id={wid}" in url
+        # Picker display text is pre-populated in Window(10000) so Skin Settings never looks blank
+        assert "Trending" in kodi_env.window_props.get(prop_name, "")
+    assert len(seen_ids) == 3
+
+    # 2. Once widget is created, toggling show_refresh_time updates Window(10000) title property LIVE!
+    manage.initialize(group_def, "merged", "wid-live-merged", keep=[0])
+    kodi_env.settings["widgets.show_refresh_time"] = "false"
+    refresh.sync_all_widget_title_properties()
+    assert kodi_env.window_props["kanso.autowidget-wid-live-merged-title"] == "Trending"
+
+    # Toggle global setting ON -> RefreshService.onSettingsChanged() updates Home title immediately!
+    kodi_env.settings["widgets.show_refresh_time"] = "true"
+    svc = refresh.RefreshService(start_loop=False)
+    try:
+        assert kodi_env.window_props["kanso.autowidget-wid-live-merged-title"].startswith("Trending - Updated ")
+        # Merged widget autoLabel also reflects live group title + timestamp for skins using autoLabel
+        kodi_env.infolabels["Window.Property(xmlfile)"] = "Home.xml"
+        kodi_env.conditions["Window.IsVisible(home)"] = True
+        kodi_env.directory_items.clear()
+        menu.merged_path("grp-live-title", "wid-live-merged")
+        assert kodi_env.directory_items[0][2].props["autoLabel"].startswith("Trending - Updated ")
+
+        # Toggle OFF -> flips back cleanly to "Trending"
+        kodi_env.settings["widgets.show_refresh_time"] = "false"
+        svc.onSettingsChanged()
+        assert kodi_env.window_props["kanso.autowidget-wid-live-merged-title"] == "Trending"
+    finally:
+        kodi_env.abort_requested = True
+        svc.cleanup()
+
 
 
 
