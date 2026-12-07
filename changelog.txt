@@ -1,4 +1,4 @@
-[B]1.1.1[/B]
+[B]1.1.1.piers.1[/B]
 - Fixed unexpected "Choose Paths to Merge" popup after add-on updates/restarts: RefreshService startup and Active Widgets no longer delete .widget files, and Home screen rendering auto-initializes missing merged .widget files silently instead of opening a modal dialog
 - Hardened manual Clean Old Widget Files to scan script-skinshortcuts-includes.xml, script.skinshortcuts subdirectories, and guisettings.xml with a fail-safe guard refusing deletion if skin references are unreadable
 - Fixed CPythonInvoker SwigDirector_Monitor/SwigDirector_Player circular reference cleanup on service shutdown and eliminated thread wait on context_refresh_group.py via synchronous JSON-RPC NotifyAll
