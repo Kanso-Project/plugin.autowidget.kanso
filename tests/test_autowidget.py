@@ -1557,7 +1557,151 @@ def test_v123_live_dynamic_homescreen_widget_titles(kodi_env):
         svc.cleanup()
 
 
+# ---------------------------------------------------------------------------
+# 10. v1.3.0 Instant Cache Display, Reusable Invoker & Coalescing Tests
+# ---------------------------------------------------------------------------
 
 
+def test_v130_reuselanguageinvoker_batched_items_and_lazy_imports(kodi_env):
+    """v1.3.0 enables reuselanguageinvoker, batches addDirectoryItems with offscreen ListItems, and lazy-loads PIL."""
+    import threading
+    from resources.lib import manage
+    from resources.lib.common import router
+    from resources.lib.common import utils
+
+    # 1. addon.xml declares version 1.3.0 and reuselanguageinvoker=true
+    root = ET.parse(os.path.join(REPO_ROOT, "addon.xml")).getroot()
+    assert root.attrib["version"] == "1.3.0"
+    assert root.findtext("./extension[@point='xbmc.addon.metadata']/reuselanguageinvoker") == "true"
+
+    # 2. Lazy PIL import: default white icons must NOT trigger _PIL_CHECKED; custom color does
+    assert utils._PIL_CHECKED is False
+    white_art = utils.get_art("folder", color="white")
+    assert white_art["icon"].endswith("folder.png")
+    assert utils._PIL_CHECKED is False
+    tinted_art = utils.get_art("folder", color="#336699")
+    assert tinted_art["icon"].endswith(".png")
+    assert utils._PIL_CHECKED is True
+
+    # 3. Single addDirectoryItems() batch per dispatch + concurrent handle isolation
+    manage.write_path(
+        {
+            "id": "grp-batch",
+            "label": "Batch Group",
+            "type": "widget",
+            "paths": [
+                {"id": "p1", "label": "List 1", "file": {"file": "plugin://ex/b1", "filetype": "directory"}},
+            ],
+        }
+    )
+    kodi_env.directory_items.clear()
+    kodi_env.directory_batch_calls.clear()
+    router.dispatch(77, "mode=tools")
+    assert any(h == 77 and count == total and count >= 8 for h, count, total in kodi_env.directory_batch_calls)
+    assert all(li.offscreen is True for h, _, li, _ in kodi_env.directory_items if h == 77)
+
+    # Concurrent router dispatches on separate threads must keep handles strictly isolated
+    errors = []
+
+    def _run_route(handle, query):
+        try:
+            router.dispatch(handle, query)
+        except Exception as exc:
+            errors.append(exc)
+
+    kodi_env.directory_items.clear()
+    kodi_env.directory_batch_calls.clear()
+    t1 = threading.Thread(target=_run_route, args=(101, "mode=tools"))
+    t2 = threading.Thread(target=_run_route, args=(102, ""))
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+    assert not errors
+    h101_items = [x for x in kodi_env.directory_items if x[0] == 101]
+    h102_items = [x for x in kodi_env.directory_items if x[0] == 102]
+    assert len(h101_items) >= 8
+    assert len(h102_items) == 3
 
 
+def test_v130_startup_no_double_reload_settle_window_and_per_widget_coalesce(kodi_env):
+    """v1.3.0 eliminates startup double-reloads, settles Home loads, and coalesces per widget until drain."""
+    import time as _time
+    from resources.lib import manage
+    from resources.lib import refresh
+    from resources.lib.common import cache
+
+    group_def = {
+        "id": "grp-v130",
+        "label": "Merged Anime",
+        "type": "widget",
+        "paths": [
+            {"id": "p1", "label": "L1", "file": {"file": "plugin://ex/m1", "filetype": "directory"}},
+            {"id": "p2", "label": "L2", "file": {"file": "plugin://ex/m2", "filetype": "directory"}},
+        ],
+    }
+    manage.write_path(group_def)
+    manage.initialize(group_def, "merged", "wid-merged-v130", keep=[0, 1])
+    manage.initialize(group_def, "static", "wid-static-v130", keep=0)
+
+    # 1. RefreshService startup must NOT trigger container reload; onSettingsChanged() MUST
+    kodi_env.window_props.clear()
+    svc = refresh.RefreshService(start_loop=False)
+    try:
+        assert "kanso.autowidget-wid-merged-v130-refresh" not in kodi_env.window_props
+        assert "kanso.autowidget-wid-static-v130-refresh" not in kodi_env.window_props
+
+        svc.onSettingsChanged()
+        assert "kanso.autowidget-wid-merged-v130-refresh" in kodi_env.window_props
+        assert "kanso.autowidget-wid-static-v130-refresh" in kodi_env.window_props
+
+        # 2. Non-forced refresh_paths skips bumping unchanged static/merged widgets
+        kodi_env.window_props.clear()
+        refresh.refresh_paths(notify=False, force=False)
+        assert "kanso.autowidget-wid-merged-v130-refresh" not in kodi_env.window_props
+        assert "kanso.autowidget-wid-static-v130-refresh" not in kodi_env.window_props
+
+        # Forced refresh_paths DOES bump all widgets
+        refresh.refresh_paths(notify=False, force=True)
+        assert "kanso.autowidget-wid-merged-v130-refresh" in kodi_env.window_props
+
+        # 3. _wait_for_home_settle() returns promptly when settled and clears expired burst timestamps
+        svc._service_start_mono = _time.monotonic() - 60.0
+        svc._startup_settle_secs = 0.0
+        svc._burst_start_mono = _time.monotonic() - 30.0
+        svc._last_queue_push_mono = _time.monotonic() - 30.0
+        assert svc._wait_for_home_settle() is True
+        assert svc._last_queue_push_mono == 0.0
+
+        # 4. Per-widget coalescing: hold wid-merged while p2 is still queued, flush wid-static immediately
+        kodi_env.conditions["Window.IsVisible(home)"] = True
+        svc.queue.put(("h2", "plugin://ex/m2", "wid-merged-v130"))
+        assert svc.queue.pending_widget_ids() == {"wid-merged-v130"}
+
+        svc._pending_refresh_widgets.update({"wid-merged-v130", "wid-static-v130"})
+        svc._pending_widget_since["wid-merged-v130"] = _time.monotonic()
+        svc._pending_widget_since["wid-static-v130"] = _time.monotonic()
+        kodi_env.window_props.clear()
+
+        flushed = svc._flush_pending_refreshes(force=False)
+        assert flushed == ["wid-static-v130"]
+        assert "kanso.autowidget-wid-static-v130-refresh" in kodi_env.window_props
+        assert "kanso.autowidget-wid-merged-v130-refresh" not in kodi_env.window_props
+
+        # Drain queued item and move into _in_flight_widgets -> STILL held until in-flight finishes
+        svc.queue.get()
+        svc._in_flight_widgets["h2"] = {"wid-merged-v130"}
+        assert svc._flush_pending_refreshes(force=False) == []
+        svc._in_flight_widgets.pop("h2", None)
+
+        flushed2 = svc._flush_pending_refreshes(force=False)
+        assert flushed2 == ["wid-merged-v130"]
+        assert "kanso.autowidget-wid-merged-v130-refresh" in kodi_env.window_props
+
+        # Verify cache.push_cache_queue honors preloaded history_data without redundant disk reads
+        cache.push_cache_queue("plugin://ex/m1", widget_id="wid-merged-v130", history_data={"history": [], "widgets": []})
+        h1_path = os.path.join(kodi_env.profile_dir, f"{cache.path2hash('plugin://ex/m1')}.history")
+        assert os.path.exists(h1_path)
+    finally:
+        kodi_env.abort_requested = True
+        svc.cleanup()

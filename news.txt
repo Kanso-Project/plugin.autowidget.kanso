@@ -1,4 +1,5 @@
-Kanso AutoWidget v1.2.4
+Kanso AutoWidget v1.3.0
 ================================
-- Fixed missing text labels for Group Actions (Static, Cycling, Merged) in Kodi 21/22 skins
-- Preserved live Home widget title/refresh-time Window(10000) property updates
+- Instant cold-boot & Reload Skin cache display (reuselanguageinvoker, batched offscreen items, lazy imports, lock-free local JSON reads)
+- Home-load settling quiet window so background refreshes never starve initial cached widgets
+- Eliminated cold-boot double-reloads and upgraded per-widget drain coalescing for merged widgets

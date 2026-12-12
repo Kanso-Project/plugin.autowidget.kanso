@@ -149,11 +149,15 @@ def read_history(path, create_if_missing=True):
     return utils.read_json(history_path, default={"history": [], "widgets": []})
 
 
-def push_cache_queue(path, widget_id=None, group_ttl_minutes=None):
+def push_cache_queue(path, widget_id=None, group_ttl_minutes=None, history_data=None):
     path_hash = path2hash(path)
     if not path_hash:
         return
-    history = read_history(path, create_if_missing=True) or {"history": [], "widgets": []}
+    history = (
+        history_data
+        if isinstance(history_data, dict)
+        else (read_history(path, create_if_missing=True) or {"history": [], "widgets": []})
+    )
     changed = False
     widgets = history.setdefault("widgets", [])
     if widget_id is not None and widget_id not in widgets:
@@ -320,7 +324,10 @@ def cache_expiry(path, widget_id, add=None, background=True, group_ttl_minutes=N
             if background:
                 contents = utils.make_holding_path(utils.get_string(30143), "refresh")
                 push_cache_queue(
-                    path, widget_id=widget_id, group_ttl_minutes=cache_data.get("ttl_minutes")
+                    path,
+                    widget_id=widget_id,
+                    group_ttl_minutes=cache_data.get("ttl_minutes"),
+                    history_data=cache_data,
                 )
         else:
             contents = utils.read_json(cache_path, log_file=True, default=None)
@@ -331,7 +338,10 @@ def cache_expiry(path, widget_id, add=None, background=True, group_ttl_minutes=N
                         utils.get_string(30137).format(path_hash), "alert"
                     )
                     push_cache_queue(
-                        path, widget_id=widget_id, group_ttl_minutes=cache_data.get("ttl_minutes")
+                        path,
+                        widget_id=widget_id,
+                        group_ttl_minutes=cache_data.get("ttl_minutes"),
+                        history_data=cache_data,
                     )
             else:
                 size = utils.get_file_size(cache_path)
@@ -344,7 +354,10 @@ def cache_expiry(path, widget_id, add=None, background=True, group_ttl_minutes=N
                 else:
                     # Stale-While-Revalidate: serve cached items immediately while revalidating
                     push_cache_queue(
-                        path, widget_id=widget_id, group_ttl_minutes=cache_data.get("ttl_minutes")
+                        path,
+                        widget_id=widget_id,
+                        group_ttl_minutes=cache_data.get("ttl_minutes"),
+                        history_data=cache_data,
                     )
                     result = "Read and queue"
 

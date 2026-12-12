@@ -205,6 +205,7 @@ class KodiHarness:
         }
         self.builtins = []
         self.directory_items = []
+        self.directory_batch_calls = []
         self.directory_end = []
         self.directory_content = []
         self.directory_category = []
@@ -326,6 +327,12 @@ class KodiHarness:
             def abortRequested(self):
                 return harness.abort_requested
             def waitForAbort(self, timeout=0.0):
+                if harness.abort_requested:
+                    return True
+                if timeout and timeout > 0:
+                    import time as _time
+
+                    _time.sleep(min(float(timeout), 0.01))
                 return harness.abort_requested
 
         class _Player:
@@ -606,6 +613,15 @@ class KodiHarness:
             harness.directory_items.append((handle, url, listitem, isFolder))
             return True
 
+        def _addDirectoryItems(handle, items, totalItems=0):
+            batch = list(items)
+            harness.directory_batch_calls.append((handle, len(batch), totalItems))
+            for entry in batch:
+                url, listitem = entry[0], entry[1]
+                is_folder = bool(entry[2]) if len(entry) > 2 else False
+                harness.directory_items.append((handle, url, listitem, is_folder))
+            return True
+
         def _endOfDirectory(handle, succeeded=True, updateListing=False, cacheToDisc=True):
             harness.directory_end.append((handle, succeeded, updateListing, cacheToDisc))
 
@@ -624,6 +640,7 @@ class KodiHarness:
         xbmcplugin.SORT_METHOD_LASTPLAYED = 37
         xbmcplugin.addSortMethod = lambda handle, method, labelMask="", label2Mask="": None
         xbmcplugin.addDirectoryItem = _addDirectoryItem
+        xbmcplugin.addDirectoryItems = _addDirectoryItems
         xbmcplugin.endOfDirectory = _endOfDirectory
         xbmcplugin.setContent = _setContent
         xbmcplugin.setPluginCategory = _setPluginCategory
