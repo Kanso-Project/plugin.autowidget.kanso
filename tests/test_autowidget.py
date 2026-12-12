@@ -1569,9 +1569,9 @@ def test_v130_reuselanguageinvoker_batched_items_and_lazy_imports(kodi_env):
     from resources.lib.common import router
     from resources.lib.common import utils
 
-    # 1. addon.xml declares version 1.3.0 and reuselanguageinvoker=true
+    # 1. addon.xml declares version 1.3.0 (or channel-suffixed 1.3.0.omega/piers.N) and reuselanguageinvoker=true
     root = ET.parse(os.path.join(REPO_ROOT, "addon.xml")).getroot()
-    assert root.attrib["version"] == "1.3.0"
+    assert root.attrib["version"] == "1.3.0" or re.match(r"^1\.3\.0\.(omega|piers)\.\d+$", root.attrib["version"])
     assert root.findtext("./extension[@point='xbmc.addon.metadata']/reuselanguageinvoker") == "true"
 
     # 2. Lazy PIL import: default white icons must NOT trigger _PIL_CHECKED; custom color does
