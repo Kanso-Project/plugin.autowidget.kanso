@@ -1,4 +1,4 @@
-Kanso AutoWidget v1.3.0
+Kanso AutoWidget v1.3.0.piers.1
 ================================
 - Instant cold-boot & Reload Skin cache display (reuselanguageinvoker, batched offscreen items, lazy imports, lock-free local JSON reads)
 - Home-load settling quiet window so background refreshes never starve initial cached widgets

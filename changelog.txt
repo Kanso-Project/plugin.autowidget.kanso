@@ -1,4 +1,4 @@
-[B]1.3.0[/B]
+[B]1.3.0.piers.1[/B]
 - Instant cold-boot and Reload Skin cache display: enabled thread-safe reuselanguageinvoker with threading.local directory sessions, single batched xbmcplugin.addDirectoryItems() calls with offscreen ListItems, lazy PIL and router imports, and lock-free atomic local JSON cache reads
 - Added Home-load settling grace period and Reload Skin burst quiet window in RefreshService._processQueue() so background cache updates never starve initial widget cache rendering
 - Eliminated cold-boot double-reload storms by suppressing startup-only container reloads in RefreshService._reload_settings() and skipping refresh property bumps for unchanged static/merged widgets in refresh_paths()
