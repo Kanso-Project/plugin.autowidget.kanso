@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """Kodi 20/21/22 ListItem builder using InfoTagVideo & InfoTagMusic (zero deprecated setInfo)."""
 
+import contextlib
 import sys
+import threading
 from urllib.parse import urlencode
 
 import xbmc
@@ -10,6 +12,8 @@ import xbmcplugin
 
 from resources.lib.common import settings
 from resources.lib.common import utils
+
+_BATCH_STATE = threading.local()
 
 _sort_methods = [
     xbmcplugin.SORT_METHOD_UNSORTED,
@@ -400,6 +404,41 @@ def add_sort_methods(handle):
         xbmcplugin.addSortMethod(handle, method)
 
 
+@contextlib.contextmanager
+def directory_session(handle, plugin_url=None):
+    """Thread-local handle & item batch buffer (safe under reuselanguageinvoker=true)."""
+    prev_handle = getattr(_BATCH_STATE, "handle", None)
+    prev_plugin = getattr(_BATCH_STATE, "plugin_url", None)
+    prev_items = getattr(_BATCH_STATE, "items", None)
+    _BATCH_STATE.handle = int(handle)
+    _BATCH_STATE.plugin_url = str(plugin_url or utils.get_plugin_url())
+    _BATCH_STATE.items = []
+    try:
+        yield _BATCH_STATE.items
+    finally:
+        _BATCH_STATE.handle = prev_handle
+        _BATCH_STATE.plugin_url = prev_plugin
+        _BATCH_STATE.items = prev_items
+
+
+def flush_directory_items(handle=None):
+    """Emit all buffered directory items in a single Kodi C++ addDirectoryItems() call."""
+    items = getattr(_BATCH_STATE, "items", None)
+    if not items:
+        return 0
+    target_handle = int(handle) if handle is not None else getattr(_BATCH_STATE, "handle", -1)
+    batch = list(items)
+    items.clear()
+    if hasattr(xbmcplugin, "addDirectoryItems"):
+        xbmcplugin.addDirectoryItems(target_handle, batch, len(batch))
+    else:
+        for url, listitem, is_folder in batch:
+            xbmcplugin.addDirectoryItem(
+                handle=target_handle, url=url, listitem=listitem, isFolder=is_folder
+            )
+    return len(batch)
+
+
 def add_menu_item(
     title="",
     params=None,
@@ -410,8 +449,14 @@ def add_menu_item(
     isFolder=False,
     props=None,
 ):
-    _plugin = sys.argv[0] if len(sys.argv) > 0 else utils.get_plugin_url()
-    _handle = int(sys.argv[1]) if len(sys.argv) > 1 and str(sys.argv[1]).lstrip("-").isdigit() else -1
+    session_plugin = getattr(_BATCH_STATE, "plugin_url", None)
+    session_handle = getattr(_BATCH_STATE, "handle", None)
+    _plugin = session_plugin if session_plugin else (sys.argv[0] if len(sys.argv) > 0 else utils.get_plugin_url())
+    _handle = (
+        session_handle
+        if session_handle is not None
+        else (int(sys.argv[1]) if len(sys.argv) > 1 and str(sys.argv[1]).lstrip("-").isdigit() else -1)
+    )
 
     if params is not None and isinstance(params, dict):
         encode = {k: v for k, v in params.items() if k not in _exclude_params}
@@ -424,7 +469,7 @@ def add_menu_item(
     if isinstance(title, int):
         title = utils.get_string(title)
 
-    item = xbmcgui.ListItem(str(title or ""))
+    item = xbmcgui.ListItem(str(title or ""), offscreen=True)
     merged_props = dict(props) if isinstance(props, dict) else {}
     resolved_art = dict(art) if isinstance(art, dict) else {}
 
@@ -446,9 +491,18 @@ def add_menu_item(
         else:
             _apply_video_info(item, info, merged_props)
 
-    for prop_key, prop_val in merged_props.items():
-        if prop_key:
-            item.setProperty(str(prop_key), str(prop_val if prop_val is not None else ""))
+    if merged_props:
+        clean_props = {
+            str(prop_key): str(prop_val if prop_val is not None else "")
+            for prop_key, prop_val in merged_props.items()
+            if prop_key
+        }
+        if clean_props:
+            if hasattr(item, "setProperties"):
+                item.setProperties(clean_props)
+            else:
+                for prop_key, prop_val in clean_props.items():
+                    item.setProperty(prop_key, prop_val)
 
     if resolved_art is not None:
         if isinstance(info, dict):
@@ -491,9 +545,13 @@ def add_menu_item(
     if cm is not None and isinstance(cm, list) and cm:
         item.addContextMenuItems(cm)
 
-    xbmcplugin.addDirectoryItem(
-        handle=_handle, url=str(_plugin), listitem=item, isFolder=bool(isFolder)
-    )
+    batch = getattr(_BATCH_STATE, "items", None)
+    if batch is not None:
+        batch.append((str(_plugin), item, bool(isFolder)))
+    else:
+        xbmcplugin.addDirectoryItem(
+            handle=_handle, url=str(_plugin), listitem=item, isFolder=bool(isFolder)
+        )
     return _plugin
 
 
@@ -511,6 +569,7 @@ def make_library_path(library, media_type, item_id):
 
 
 def finish_directory(handle, category, content_type):
+    flush_directory_items(handle)
     xbmcplugin.setPluginCategory(handle, str(category or ""))
     xbmcplugin.setContent(handle, str(content_type or ""))
     xbmcplugin.endOfDirectory(handle)

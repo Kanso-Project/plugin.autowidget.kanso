@@ -217,14 +217,25 @@ class RefreshService(xbmc.Monitor):
 
         self._refresh_lock = threading.Lock()
         self._pending_refresh_widgets = set()
-        self._first_pending_ts = 0.0
+        self._pending_widget_since = {}
         self._queue_lock = threading.Lock()
         self._in_flight_hashes = set()
+        self._in_flight_widgets = {}
         self._recent_writes = {}
+
+        # Home-load settling grace period & Reload Skin burst quiet window so
+        # background refreshes never starve initial cached widget display.
+        self._service_start_mono = time.monotonic()
+        self._startup_settle_secs = 30.0 if self.low_end else 8.0
+        self._burst_quiet_secs = 3.0
+        self._burst_max_wait_secs = 8.0
+        self._widget_coalesce_cap_secs = 20.0
+        self._burst_start_mono = 0.0
+        self._last_queue_push_mono = 0.0
 
         self.player = Player(monitor=self)
         utils.ensure_addon_data()
-        self._update_properties()
+        self._update_properties(trigger_reload=False)
         self._clean_widgets()
         sync_all_widget_title_properties()
         self.queue = OrderedSetQueue()
@@ -238,10 +249,10 @@ class RefreshService(xbmc.Monitor):
 
     def onSettingsChanged(self):
         settings.clear_cache()
-        self._update_properties()
+        self._update_properties(trigger_reload=True)
         sync_all_widget_title_properties()
 
-    def _update_properties(self):
+    def _update_properties(self, trigger_reload=True):
         for setting_id, prop_name in _PROPERTY_MAP:
             val = settings.get_setting(setting_id)
             utils.log(f"{setting_id}: {val}")
@@ -249,9 +260,9 @@ class RefreshService(xbmc.Monitor):
                 utils.set_property(prop_name, val)
             else:
                 utils.clear_property(prop_name)
-        self._reload_settings()
+        self._reload_settings(trigger_reload=trigger_reload)
 
-    def _reload_settings(self):
+    def _reload_settings(self, trigger_reload=True):
         self.refresh_enabled = settings.get_setting_int("service.refresh_enabled", default=0)
         self.refresh_duration = max(0.25, settings.get_setting_float("service.refresh_duration", default=2.0))
         self.refresh_notification = settings.get_setting_int("service.refresh_notification", default=1)
@@ -259,7 +270,8 @@ class RefreshService(xbmc.Monitor):
         self.sweep_enabled = settings.get_setting_bool("cache.background_sweep_enabled", default=True)
         self.sweep_minutes = max(5, settings.get_setting_int("cache.background_sweep_minutes", default=5))
         utils.refresh_debug_logging()
-        utils.update_container(True)
+        if trigger_reload:
+            utils.update_container(True)
 
     def _clean_widgets(self):
         """Reset transient paging stacks and virtual pages on startup without ever deleting .widget files."""
@@ -342,6 +354,7 @@ class RefreshService(xbmc.Monitor):
                 parsed = json.loads(data) if isinstance(data, str) else data
                 if isinstance(parsed, (list, tuple)) and len(parsed) == 3:
                     path_hash, path, widget_id = parsed
+                    now_mono = time.monotonic()
                     with self._queue_lock:
                         if path_hash in self._in_flight_hashes:
                             utils.log(
@@ -350,12 +363,15 @@ class RefreshService(xbmc.Monitor):
                             )
                             return True
                         last_written = self._recent_writes.get(path_hash, 0.0)
-                        if last_written and (time.monotonic() - last_written) < 15.0:
+                        if last_written and (now_mono - last_written) < 15.0:
                             utils.log(
                                 f"Skipping recently-written cache request: {str(path_hash)[:5]} {path}",
                                 "debug",
                             )
                             return True
+                        if self._burst_start_mono <= 0.0:
+                            self._burst_start_mono = now_mono
+                        self._last_queue_push_mono = now_mono
                     utils.log(f"Added to queue: {path_hash} {path} {widget_id}", "info")
                     self.queue.put((path_hash, path, widget_id))
                     return True
@@ -363,26 +379,68 @@ class RefreshService(xbmc.Monitor):
                 utils.log(f"Invalid notification payload: {e}", "debug")
         return False
 
+    def _active_widget_ids(self):
+        """Return widget IDs that still have queued or currently in-flight cache updates."""
+        active = self.queue.pending_widget_ids()
+        with self._queue_lock:
+            for wids in self._in_flight_widgets.values():
+                active.update(wids)
+        return active
+
+    def _wait_for_home_settle(self):
+        """Pause briefly during cold boot and Reload Skin bursts so Home widgets paint caches first."""
+        while not self.abortRequested():
+            now = time.monotonic()
+            startup_rem = self._startup_settle_secs - (now - self._service_start_mono)
+            with self._queue_lock:
+                last_push = self._last_queue_push_mono
+                burst_start = self._burst_start_mono
+
+            burst_rem = 0.0
+            if last_push > 0.0:
+                since_last = now - last_push
+                since_first = now - (burst_start or last_push)
+                if since_last < self._burst_quiet_secs and since_first < self._burst_max_wait_secs:
+                    burst_rem = min(
+                        self._burst_quiet_secs - since_last,
+                        self._burst_max_wait_secs - since_first,
+                    )
+                else:
+                    with self._queue_lock:
+                        if self._last_queue_push_mono == last_push:
+                            self._burst_start_mono = 0.0
+                            self._last_queue_push_mono = 0.0
+
+            wait_s = max(startup_rem, burst_rem)
+            if wait_s <= 0.0:
+                return True
+            if self.waitForAbort(min(0.25, wait_s)):
+                return False
+        return False
+
     def _flush_pending_refreshes(self, force=False):
-        """Coalesce targeted widget refresh bumps so multi-path merged widgets reload cleanly once."""
+        """Coalesce targeted widget refreshes per widget until all queued/in-flight paths drain."""
         if self.abortRequested():
-            return
+            return []
+        busy_widgets = set() if force else self._active_widget_ids()
+        now = time.monotonic()
         with self._refresh_lock:
             if not self._pending_refresh_widgets:
-                return
-            now = time.time()
-            if not force and not self.queue.empty() and (now - self._first_pending_ts) < 2.0:
-                return
-            batch = list(self._pending_refresh_widgets)
-            self._pending_refresh_widgets.clear()
-            self._first_pending_ts = 0.0
+                return []
+            batch = []
+            for wid in list(self._pending_refresh_widgets):
+                since = self._pending_widget_since.get(wid, now)
+                if force or (wid not in busy_widgets) or ((now - since) >= self._widget_coalesce_cap_secs):
+                    batch.append(wid)
+            for wid in batch:
+                self._pending_refresh_widgets.discard(wid)
+                self._pending_widget_since.pop(wid, None)
 
         if batch and not self.abortRequested() and not self._is_playing_video() and utils.get_active_window() == "home":
             utils.update_container(True, widget_ids=batch)
+        return batch
 
     def _processQueue(self):
-        if self.low_end and self.waitForAbort(70):
-            return
         utils.log("Starting processing queue", "info")
 
         addon_data = utils.get_addon_data()
@@ -391,16 +449,29 @@ class RefreshService(xbmc.Monitor):
                 if self.waitForAbort(0.5):
                     break
                 continue
+            if not self.queue.empty():
+                if not self._wait_for_home_settle():
+                    break
+                if self._is_playing_video():
+                    continue
             try:
                 path_hash, path, widget_id = self.queue.get(timeout=0.5)
             except queue.Empty:
-                self._flush_pending_refreshes(force=True)
+                self._flush_pending_refreshes(force=False)
                 continue
 
+            # Re-check settling window if this worker woke up from get() into a fresh Reload Skin burst
+            if not self._wait_for_home_settle():
+                break
+
+            initial_widgets = set(cache.widgets_for_path(path))
+            if widget_id:
+                initial_widgets.add(widget_id)
             with self._queue_lock:
                 if path_hash in self._in_flight_hashes:
                     continue
                 self._in_flight_hashes.add(path_hash)
+                self._in_flight_widgets[path_hash] = initial_widgets
 
             try:
                 history_path = os.path.join(addon_data, f"{path_hash}.history")
@@ -415,7 +486,14 @@ class RefreshService(xbmc.Monitor):
             finally:
                 with self._queue_lock:
                     self._in_flight_hashes.discard(path_hash)
-                    self._recent_writes[path_hash] = time.monotonic()
+                    self._in_flight_widgets.pop(path_hash, None)
+                    now_mono = time.monotonic()
+                    self._recent_writes[path_hash] = now_mono
+                    if len(self._recent_writes) > 256:
+                        cutoff = now_mono - 30.0
+                        self._recent_writes = {
+                            k: ts for k, ts in self._recent_writes.items() if ts >= cutoff
+                        }
 
             if self.abortRequested():
                 break
@@ -428,11 +506,17 @@ class RefreshService(xbmc.Monitor):
             for bwid in bound_widgets:
                 sync_widget_title_property(bwid)
 
+            should_flush = bool(affected_widgets)
             if affected_widgets:
+                now_mono = time.monotonic()
                 with self._refresh_lock:
-                    if not self._pending_refresh_widgets:
-                        self._first_pending_ts = time.time()
-                    self._pending_refresh_widgets.update(affected_widgets)
+                    for awid in affected_widgets:
+                        self._pending_refresh_widgets.add(awid)
+                        self._pending_widget_since.setdefault(awid, now_mono)
+            else:
+                with self._refresh_lock:
+                    should_flush = bool(self._pending_refresh_widgets)
+            if should_flush:
                 self._flush_pending_refreshes(force=False)
 
         utils.log("Stop processing queue", "info")
@@ -535,12 +619,19 @@ def sync_widget_title_property(widget_id, widget_def=None, group_def=None):
         utils.clear_property(skin_string_pattern.format(widget_id, "last_refresh"))
 
     if gid:
-        grp_ts = cache.get_group_last_refresh(gdef)
-        grp_title = (
-            format_title_with_refresh(group_name, grp_ts)[0]
-            if show_rt and grp_ts > 0
-            else group_name
-        )
+        if show_rt:
+            visible_ids = {
+                p.get("id")
+                for p in paths
+                if isinstance(p, dict) and not p.get("hidden") and p.get("id")
+            }
+            if action == "merged" and (not pids or visible_ids.issubset(set(pids))):
+                grp_ts = ts
+            else:
+                grp_ts = cache.get_group_last_refresh(gdef)
+            grp_title = format_title_with_refresh(group_name, grp_ts)[0] if grp_ts > 0 else group_name
+        else:
+            grp_title = group_name
         utils.set_property(f"kanso.autowidget-group-{gid}-title", grp_title)
 
     return display_title, formatted_time
@@ -923,13 +1014,21 @@ def refresh_paths(notify=False, force=False):
         paths = []
         widgets = manage.find_defined_widgets(group_def["id"])
         for widget_def in widgets:
+            before_path = widget_def.get("path")
+            before_updated = widget_def.get("updated")
             paths = refresh(
                 widget_def["id"], widget_def=widget_def, paths=paths, force=force
             )
-            if widget_def.get("id"):
-                touched_widgets.append(widget_def["id"])
+            wid = widget_def.get("id")
+            if wid and (
+                force
+                or widget_def.get("path") != before_path
+                or widget_def.get("updated") != before_updated
+            ):
+                touched_widgets.append(wid)
 
-    utils.update_container(True, widget_ids=touched_widgets or None)
+    if touched_widgets:
+        utils.update_container(True, widget_ids=touched_widgets)
     return True, utils.ADDON_NAME
 
 
@@ -1078,3 +1177,12 @@ class OrderedSetQueue(queue.Queue):
         item = self.queue.pop(0)
         self._seen.discard(item)
         return item
+
+    def pending_widget_ids(self):
+        """Return set of widget IDs currently queued for background refresh."""
+        with self.mutex:
+            return {
+                item[2]
+                for item in self._seen
+                if isinstance(item, tuple) and len(item) >= 3 and item[2]
+            }
