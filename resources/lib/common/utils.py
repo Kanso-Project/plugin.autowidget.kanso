@@ -17,12 +17,26 @@ import xbmc
 import xbmcgui
 import xbmcvfs
 
-try:
-    from PIL import Image
-except ImportError:
-    Image = None
-
 from resources.lib.common import settings
+
+_PIL_IMAGE = None
+_PIL_CHECKED = False
+
+
+def _get_pil_image():
+    """Lazy-import PIL.Image only when non-white icon tinting is requested."""
+    global _PIL_IMAGE, _PIL_CHECKED
+    if not _PIL_CHECKED:
+        with _JSON_LOCK:
+            if not _PIL_CHECKED:
+                try:
+                    from PIL import Image as _Image
+
+                    _PIL_IMAGE = _Image
+                except ImportError:
+                    _PIL_IMAGE = None
+                _PIL_CHECKED = True
+    return _PIL_IMAGE
 
 _JSON_LOCK = threading.RLock()
 _INFO_KEYS_CACHE = None
@@ -286,12 +300,17 @@ def get_art(filename, color=None):
     if not color:
         color = settings.get_setting_string("ui.color", default="white") or "white"
 
-    addon_data = get_addon_data()
     art_root = get_art_path()
     safe_color = re.sub(r"[^a-zA-Z0-9#_-]+", "", str(color)) or "white"
-    themed_path = os.path.join(addon_data, safe_color)
-    if not xbmcvfs.exists(themed_path):
-        xbmcvfs.mkdirs(themed_path)
+    needs_tint = safe_color.lower() not in ("white", "#ffffff")
+    themed_path = ""
+    pil_image = None
+    if needs_tint:
+        pil_image = _get_pil_image()
+        if pil_image is not None:
+            themed_path = os.path.join(get_addon_data(), safe_color)
+            if not xbmcvfs.exists(themed_path):
+                xbmcvfs.mkdirs(themed_path)
 
     for i in art_types:
         _i = "icon" if i == "thumb" else i
@@ -299,15 +318,15 @@ def get_art(filename, color=None):
         new_path = ""
 
         if xbmcvfs.exists(path):
-            if safe_color.lower() not in ("white", "#ffffff") and Image is not None:
+            if needs_tint and pil_image is not None and themed_path:
                 new_path = os.path.join(themed_path, f"{filename}-{_i}.png")
                 if not xbmcvfs.exists(new_path):
                     try:
                         new_bytes = io.BytesIO()
-                        with Image.open(path) as raw_icon:
+                        with pil_image.open(path) as raw_icon:
                             icon = raw_icon.convert("RGBA")
-                            overlay = Image.new("RGBA", icon.size, safe_color)
-                            Image.composite(overlay, icon, icon).save(new_bytes, format="PNG")
+                            overlay = pil_image.new("RGBA", icon.size, safe_color)
+                            pil_image.composite(overlay, icon, icon).save(new_bytes, format="PNG")
                         write_file(new_path, new_bytes.getvalue())
                     except Exception as e:
                         log(f"Could not tint icon {path} with color {safe_color}: {e}", "warning")
@@ -552,26 +571,29 @@ def read_json(file, log_file=False, default=None):
     if not file:
         return fallback
     path = translatePath(file)
-    with _JSON_LOCK:
-        if _is_local_path(path):
-            if not os.path.exists(path):
-                log(f"{file} does not exist.", level="debug")
-                return fallback
-            content = ""
-            try:
-                with open(path, "r", encoding="utf-8", errors="replace") as f:
-                    content = f.read()
-                return json.loads(content)
-            except (ValueError, TypeError, UnicodeDecodeError, OSError) as e:
-                log(f"Could not read JSON from {file}: {e}", level="error")
-                if log_file and content:
-                    log(content[:512], level="info")
+    if _is_local_path(path):
+        # Local writes use atomic temp-file + os.replace(), so readers can safely
+        # open and parse concurrently without holding _JSON_LOCK.
+        content = ""
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read()
+            return json.loads(content)
+        except FileNotFoundError:
+            log(f"{file} does not exist.", level="debug")
+            return fallback
+        except (ValueError, TypeError, UnicodeDecodeError, OSError) as e:
+            log(f"Could not read JSON from {file}: {e}", level="error")
+            if log_file and content:
+                log(content[:512], level="info")
+            with _JSON_LOCK:
                 try:
                     os.remove(path)
                 except OSError:
                     pass
-                return fallback
+            return fallback
 
+    with _JSON_LOCK:
         if not xbmcvfs.exists(file):
             log(f"{file} does not exist.", level="debug")
             return fallback

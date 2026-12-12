@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="plugin.autowidget.kanso" name="Kanso AutoWidget" version="1.2.4.piers.1" provider-name="Kanso Project">
+<addon id="plugin.autowidget.kanso" name="Kanso AutoWidget" version="1.3.0" provider-name="Kanso Project">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.pil" version="5.1.0"/>
@@ -37,7 +37,7 @@
     </extension>
 
     <extension point="xbmc.addon.metadata">
-        <reuselanguageinvoker>false</reuselanguageinvoker>
+        <reuselanguageinvoker>true</reuselanguageinvoker>
         <summary lang="en_GB">Automatically rotates and merges Kodi home-screen widgets</summary>
         <description lang="en_GB">Kanso AutoWidget dynamically cycles, merges, and caches Kodi home-screen widgets and shortcut groups. Modernized for Kodi 21 (Omega) and Kodi 22 (Piers) based on drinfernoo's AutoWidget.</description>
         <summary lang="es_ES">Cambia y combina widgets de Kodi automáticamente</summary>
@@ -46,9 +46,11 @@
         <license>LGPL-3.0-or-later</license>
         <website>https://kanso-project.github.io/</website>
         <source>https://github.com/Kanso-Project/plugin.autowidget.kanso</source>
-        <news>v1.2.4
-- Fixed missing/blank text labels on Group Actions (Static, Cycling, Merged) in Kodi 21/22 skins by restoring plain readable ListItem labels in _create_action_items()
-- Preserved live Window(10000).Property(kanso.autowidget-&lt;id&gt;-title) and -last_refresh updates for Home screen widgets on startup, cache refresh, cycling, and setting toggles</news>
+        <news>v1.3.0
+- Instant cold-boot and Reload Skin cache display: enabled thread-safe reuselanguageinvoker, batched xbmcplugin.addDirectoryItems() with offscreen ListItems, lazy PIL/router imports, and lock-free atomic local JSON cache reads
+- Added Home-load settling grace period and Reload Skin burst quiet window so background refresh workers never starve initial widget cache rendering
+- Eliminated cold-boot double-reload storms by suppressing startup-only container reloads and skipping refresh bumps for unchanged static/merged widgets
+- Upgraded RefreshService coalescing to wait per-widget until all queued/in-flight paths for a merged widget finish before refreshing once</news>
         <assets>
             <icon>resources/media/icon.png</icon>
             <fanart>resources/media/fanart.jpg</fanart>
