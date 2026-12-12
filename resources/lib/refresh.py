@@ -230,8 +230,8 @@ class RefreshService(xbmc.Monitor):
         self._burst_quiet_secs = 3.0
         self._burst_max_wait_secs = 8.0
         self._widget_coalesce_cap_secs = 20.0
-        self._burst_start_mono = 0.0
-        self._last_queue_push_mono = 0.0
+        self._burst_start_mono = None
+        self._last_queue_push_mono = None
 
         self.player = Player(monitor=self)
         utils.ensure_addon_data()
@@ -369,7 +369,7 @@ class RefreshService(xbmc.Monitor):
                                 "debug",
                             )
                             return True
-                        if self._burst_start_mono <= 0.0:
+                        if self._burst_start_mono is None:
                             self._burst_start_mono = now_mono
                         self._last_queue_push_mono = now_mono
                     utils.log(f"Added to queue: {path_hash} {path} {widget_id}", "info")
@@ -397,9 +397,9 @@ class RefreshService(xbmc.Monitor):
                 burst_start = self._burst_start_mono
 
             burst_rem = 0.0
-            if last_push > 0.0:
+            if last_push is not None:
                 since_last = now - last_push
-                since_first = now - (burst_start or last_push)
+                since_first = now - (last_push if burst_start is None else burst_start)
                 if since_last < self._burst_quiet_secs and since_first < self._burst_max_wait_secs:
                     burst_rem = min(
                         self._burst_quiet_secs - since_last,
@@ -408,8 +408,8 @@ class RefreshService(xbmc.Monitor):
                 else:
                     with self._queue_lock:
                         if self._last_queue_push_mono == last_push:
-                            self._burst_start_mono = 0.0
-                            self._last_queue_push_mono = 0.0
+                            self._burst_start_mono = None
+                            self._last_queue_push_mono = None
 
             wait_s = max(startup_rem, burst_rem)
             if wait_s <= 0.0:

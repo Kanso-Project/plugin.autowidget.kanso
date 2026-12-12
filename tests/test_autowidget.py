@@ -1671,7 +1671,8 @@ def test_v130_startup_no_double_reload_settle_window_and_per_widget_coalesce(kod
         svc._burst_start_mono = _time.monotonic() - 30.0
         svc._last_queue_push_mono = _time.monotonic() - 30.0
         assert svc._wait_for_home_settle() is True
-        assert svc._last_queue_push_mono == 0.0
+        assert svc._last_queue_push_mono is None
+        assert svc._burst_start_mono is None
 
         # 4. Per-widget coalescing: hold wid-merged while p2 is still queued, flush wid-static immediately
         kodi_env.conditions["Window.IsVisible(home)"] = True
