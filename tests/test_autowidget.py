@@ -1047,8 +1047,12 @@ def test_v120_proactive_expiry_sweep_oldest_first_and_idle_guard(kodi_env):
         svc.player._playing = True
         assert svc._sweep_expired_caches() == 0
 
-        # While idle, sweep enqueues the 2 expired paths
+        # Immediately after playback stops, post-playback grace holds the sweep
         svc.player._playing = False
+        assert svc._sweep_expired_caches() == 0
+
+        # Once post-playback grace elapses and Kodi is idle, sweep enqueues the 2 expired paths
+        svc._last_playback_end_mono = _time.monotonic() - 20.0
         assert svc._sweep_expired_caches() == 2
     finally:
         kodi_env.abort_requested = True
@@ -1733,6 +1737,51 @@ def test_post_playback_quiet_grace_defers_widget_refreshes_between_binge_episode
         assert svc._in_post_playback_grace() is False
         assert svc._last_playback_end_mono is None
         assert svc._should_defer_for_playback() is False
+    finally:
+        kodi_env.abort_requested = True
+        svc.cleanup()
+
+
+def test_playback_exit_edge_arms_grace_window_before_delayed_callback(kodi_env):
+    """isPlayingVideo() True -> False arms the 15s grace window immediately before Kodi dispatches onPlayBackEnded."""
+    from unittest.mock import patch
+    from resources.lib import refresh
+
+    svc = refresh.RefreshService(start_loop=False)
+    try:
+        svc._post_playback_grace_secs = 15.0
+        playing = [True]
+
+        with patch.object(svc, "_is_playing_video", side_effect=lambda: playing[0]):
+            # While video is actively playing, worker polls record active playback
+            assert svc._should_defer_for_playback() is True
+            assert svc._was_playing_video is True
+            assert svc._last_playback_end_mono is None
+
+            # CVideoPlayer exits (isPlayingVideo() flips False) BEFORE Kodi fires onPlayBackEnded
+            playing[0] = False
+            assert svc._should_defer_for_playback() is True
+            assert svc._was_playing_video is False
+            armed_at = svc._last_playback_end_mono
+            assert armed_at is not None
+            assert svc._in_post_playback_grace() is True
+
+            # Subsequent worker polls stay deferred throughout the grace window
+            assert svc._should_defer_for_playback() is True
+
+            # Delayed onPlayBackEnded arriving seconds later must not extend an active grace window
+            svc.player.onPlayBackEnded()
+            assert svc._last_playback_end_mono == armed_at
+
+            # Starting the next episode primes _was_playing_video immediately
+            svc.player.onPlayBackStarted()
+            assert svc._was_playing_video is True
+
+            # Disabling grace (0s) clears deferral cleanly on exit edge
+            svc._post_playback_grace_secs = 0.0
+            svc._last_playback_end_mono = None
+            assert svc._should_defer_for_playback() is False
+            assert svc._was_playing_video is False
     finally:
         kodi_env.abort_requested = True
         svc.cleanup()
