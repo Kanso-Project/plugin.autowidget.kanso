@@ -1,4 +1,4 @@
-Kanso AutoWidget v1.3.1
+Kanso AutoWidget v1.3.2
 ================================
-- Added 15-second post-playback quiet grace window so background widget refreshes never contend with consecutive binge episode handoffs
+- Fixed post-playback quiet grace race: RefreshService now detects isPlayingVideo() True -> False exit edges directly so the 15-second quiet window arms immediately during consecutive binge episode handoffs without waiting for Kodi's delayed Player.onPlayBackEnded callback
 - Retains v1.3.0 instant cold-boot & Reload Skin cache display, Home-load settling window, and per-widget drain coalescing

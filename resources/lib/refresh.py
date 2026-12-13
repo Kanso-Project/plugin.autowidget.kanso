@@ -219,6 +219,7 @@ class RefreshService(xbmc.Monitor):
         self._pending_refresh_widgets = set()
         self._pending_widget_since = {}
         self._queue_lock = threading.Lock()
+        self._playback_lock = threading.Lock()
         self._in_flight_hashes = set()
         self._in_flight_widgets = {}
         self._recent_writes = {}
@@ -234,6 +235,7 @@ class RefreshService(xbmc.Monitor):
         self._post_playback_grace_secs = 15.0
         self._burst_start_mono = None
         self._last_queue_push_mono = None
+        self._was_playing_video = False
         self._last_playback_end_mono = None
 
         self.player = Player(monitor=self)
@@ -309,9 +311,31 @@ class RefreshService(xbmc.Monitor):
         except Exception:
             return False
 
+    def _note_playback_started(self):
+        """Record active playback so True -> False polling transitions arm the grace window."""
+        lock = getattr(self, "_playback_lock", None)
+        if lock is not None:
+            with lock:
+                self._was_playing_video = True
+        else:
+            self._was_playing_video = True
+
     def _note_playback_ended(self):
         """Record playback end time to hold background widget refreshes during binge transitions."""
-        self._last_playback_end_mono = time.monotonic()
+        now = time.monotonic()
+        grace = float(getattr(self, "_post_playback_grace_secs", 15.0) or 0.0)
+        lock = getattr(self, "_playback_lock", None)
+        if lock is not None:
+            with lock:
+                self._was_playing_video = False
+                existing = getattr(self, "_last_playback_end_mono", None)
+                if existing is None or grace <= 0.0 or (now - existing) >= grace:
+                    self._last_playback_end_mono = now
+        else:
+            self._was_playing_video = False
+            existing = getattr(self, "_last_playback_end_mono", None)
+            if existing is None or grace <= 0.0 or (now - existing) >= grace:
+                self._last_playback_end_mono = now
 
     def _in_post_playback_grace(self):
         """Return True while inside the post-playback quiet grace window."""
@@ -328,8 +352,35 @@ class RefreshService(xbmc.Monitor):
         return False
 
     def _should_defer_for_playback(self):
-        """Return True while video is playing or within the post-playback quiet grace window."""
-        return self._is_playing_video() or self._in_post_playback_grace()
+        """Return True while video is playing or within the post-playback quiet grace window.
+
+        Detects `isPlayingVideo()` True -> False transitions directly so worker threads arm
+        the grace window the instant CVideoPlayer exits, without racing Kodi's delayed
+        Player.onPlayBackEnded / onPlayBackStopped callbacks (which can lag 2-11s).
+        """
+        if self._is_playing_video():
+            self._note_playback_started()
+            return True
+
+        edge_ended = False
+        lock = getattr(self, "_playback_lock", None)
+        if lock is not None:
+            with lock:
+                if getattr(self, "_was_playing_video", False):
+                    self._was_playing_video = False
+                    self._last_playback_end_mono = time.monotonic()
+                    edge_ended = True
+        elif getattr(self, "_was_playing_video", False):
+            self._was_playing_video = False
+            self._last_playback_end_mono = time.monotonic()
+            edge_ended = True
+
+        if edge_ended:
+            utils.log(
+                "Playback exit detected; holding background widget refreshes during post-playback grace",
+                "debug",
+            )
+        return self._in_post_playback_grace()
 
     def _sweep_expired_caches(self, max_items=4):
         """Proactively enqueue expired active widget caches while Kodi is idle."""
@@ -1139,7 +1190,15 @@ class Player(xbmc.Player):
             return "movie"
         return "unknown"
 
+    def onPlayBackStarted(self):
+        monitor = getattr(self, "_monitor", None)
+        if monitor is not None and hasattr(monitor, "_note_playback_started"):
+            monitor._note_playback_started()
+
     def onAVStarted(self):
+        monitor = getattr(self, "_monitor", None)
+        if monitor is not None and hasattr(monitor, "_note_playback_started"):
+            monitor._note_playback_started()
         self.type = self.playing_type()
         try:
             self.totalTime = float(self.getTotalTime() or -1.0)

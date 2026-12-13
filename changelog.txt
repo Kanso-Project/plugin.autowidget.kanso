@@ -1,3 +1,7 @@
+[B]1.3.2[/B]
+- Fixed post-playback quiet grace race in RefreshService._should_defer_for_playback(): added lock-protected _was_playing_video True -> False edge detection (primed by _is_playing_video(), onPlayBackStarted(), and onAVStarted()) so the 15-second quiet window arms the instant CVideoPlayer exits rather than racing Kodi's delayed Player.onPlayBackEnded / onPlayBackStopped callbacks (2-11s lag) during Zero-Wait / Next-Up episode handoffs
+- Prevented delayed Player.stopped() callbacks from extending an already-active grace window
+
 [B]1.3.1[/B]
 - Added a 15-second post-playback quiet grace window in RefreshService (_note_playback_ended / _should_defer_for_playback) triggered when playback ends or stops so background widget refreshes and proactive expiry sweeps hold off during consecutive binge episode handoffs (Zero-Wait / Next-Up) and resume smoothly once idle
 
