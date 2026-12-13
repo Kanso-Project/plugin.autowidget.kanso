@@ -223,15 +223,18 @@ class RefreshService(xbmc.Monitor):
         self._in_flight_widgets = {}
         self._recent_writes = {}
 
-        # Home-load settling grace period & Reload Skin burst quiet window so
-        # background refreshes never starve initial cached widget display.
+        # Home-load settling grace period, Reload Skin burst quiet window, and
+        # post-playback grace window so background refreshes never starve initial
+        # cached widget display or consecutive-episode binge handoffs.
         self._service_start_mono = time.monotonic()
         self._startup_settle_secs = 30.0 if self.low_end else 8.0
         self._burst_quiet_secs = 3.0
         self._burst_max_wait_secs = 8.0
         self._widget_coalesce_cap_secs = 20.0
+        self._post_playback_grace_secs = 15.0
         self._burst_start_mono = None
         self._last_queue_push_mono = None
+        self._last_playback_end_mono = None
 
         self.player = Player(monitor=self)
         utils.ensure_addon_data()
@@ -306,11 +309,33 @@ class RefreshService(xbmc.Monitor):
         except Exception:
             return False
 
+    def _note_playback_ended(self):
+        """Record playback end time to hold background widget refreshes during binge transitions."""
+        self._last_playback_end_mono = time.monotonic()
+
+    def _in_post_playback_grace(self):
+        """Return True while inside the post-playback quiet grace window."""
+        end_mono = getattr(self, "_last_playback_end_mono", None)
+        if end_mono is None:
+            return False
+        grace = float(getattr(self, "_post_playback_grace_secs", 15.0) or 0.0)
+        if grace <= 0.0:
+            self._last_playback_end_mono = None
+            return False
+        if (time.monotonic() - end_mono) < grace:
+            return True
+        self._last_playback_end_mono = None
+        return False
+
+    def _should_defer_for_playback(self):
+        """Return True while video is playing or within the post-playback quiet grace window."""
+        return self._is_playing_video() or self._in_post_playback_grace()
+
     def _sweep_expired_caches(self, max_items=4):
         """Proactively enqueue expired active widget caches while Kodi is idle."""
         if not self.sweep_enabled or self.abortRequested():
             return 0
-        if self._is_playing_video():
+        if self._should_defer_for_playback():
             return 0
         if not self.queue.empty():
             return 0
@@ -445,14 +470,14 @@ class RefreshService(xbmc.Monitor):
 
         addon_data = utils.get_addon_data()
         while not self.abortRequested():
-            if self._is_playing_video():
+            if self._should_defer_for_playback():
                 if self.waitForAbort(0.5):
                     break
                 continue
             if not self.queue.empty():
                 if not self._wait_for_home_settle():
                     break
-                if self._is_playing_video():
+                if self._should_defer_for_playback():
                     continue
             try:
                 path_hash, path, widget_id = self.queue.get(timeout=0.5)
@@ -460,7 +485,12 @@ class RefreshService(xbmc.Monitor):
                 self._flush_pending_refreshes(force=False)
                 continue
 
-            # Re-check settling window if this worker woke up from get() into a fresh Reload Skin burst
+            # Re-check playback grace & settling window if woken up during an episode handoff or Reload Skin burst
+            if self._should_defer_for_playback():
+                self.queue.put((path_hash, path, widget_id))
+                if self.waitForAbort(0.5):
+                    break
+                continue
             if not self._wait_for_home_settle():
                 break
 
@@ -1133,6 +1163,9 @@ class Player(xbmc.Player):
         self.stopped()
 
     def stopped(self):
+        monitor = getattr(self, "_monitor", None)
+        if monitor is not None and hasattr(monitor, "_note_playback_ended"):
+            monitor._note_playback_ended()
         if self.totalTime > 0 and self.playingTime > 0:
             percent = self.playingTime / self.totalTime
             self.totalTime = -1.0

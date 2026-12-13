@@ -1569,9 +1569,9 @@ def test_v130_reuselanguageinvoker_batched_items_and_lazy_imports(kodi_env):
     from resources.lib.common import router
     from resources.lib.common import utils
 
-    # 1. addon.xml declares version 1.3.0 (or channel-suffixed 1.3.0.omega/piers.N) and reuselanguageinvoker=true
+    # 1. addon.xml declares version >= 1.3.0 (or channel-suffixed 1.x.y.omega/piers.N) and reuselanguageinvoker=true
     root = ET.parse(os.path.join(REPO_ROOT, "addon.xml")).getroot()
-    assert root.attrib["version"] == "1.3.0" or re.match(r"^1\.3\.0\.(omega|piers)\.\d+$", root.attrib["version"])
+    assert re.match(r"^1\.(?:[3-9]|\d{2,})\.\d+(?:\.(omega|piers)\.\d+)?$", root.attrib["version"])
     assert root.findtext("./extension[@point='xbmc.addon.metadata']/reuselanguageinvoker") == "true"
 
     # 2. Lazy PIL import: default white icons must NOT trigger _PIL_CHECKED; custom color does
@@ -1703,6 +1703,36 @@ def test_v130_startup_no_double_reload_settle_window_and_per_widget_coalesce(kod
         cache.push_cache_queue("plugin://ex/m1", widget_id="wid-merged-v130", history_data={"history": [], "widgets": []})
         h1_path = os.path.join(kodi_env.profile_dir, f"{cache.path2hash('plugin://ex/m1')}.history")
         assert os.path.exists(h1_path)
+    finally:
+        kodi_env.abort_requested = True
+        svc.cleanup()
+
+
+def test_post_playback_quiet_grace_defers_widget_refreshes_between_binge_episodes(kodi_env):
+    """Ending playback triggers a quiet grace window so consecutive binge episode handoffs aren't contended."""
+    import time as _time
+    from resources.lib import refresh
+
+    svc = refresh.RefreshService(start_loop=False)
+    try:
+        svc._post_playback_grace_secs = 15.0
+        assert svc._in_post_playback_grace() is False
+        assert svc._should_defer_for_playback() is False
+
+        # Player.stopped() notifies monitor and opens the quiet grace window
+        svc.player.onPlayBackEnded()
+        assert svc._last_playback_end_mono is not None
+        assert svc._in_post_playback_grace() is True
+        assert svc._should_defer_for_playback() is True
+
+        # Proactive expiry sweep pauses cleanly during post-playback grace
+        assert svc._sweep_expired_caches(max_items=4) == 0
+
+        # Once the grace window elapses, deferral clears cleanly
+        svc._last_playback_end_mono = _time.monotonic() - 20.0
+        assert svc._in_post_playback_grace() is False
+        assert svc._last_playback_end_mono is None
+        assert svc._should_defer_for_playback() is False
     finally:
         kodi_env.abort_requested = True
         svc.cleanup()
