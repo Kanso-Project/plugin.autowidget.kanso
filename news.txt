@@ -1,5 +1,4 @@
-Kanso AutoWidget v1.3.0
+Kanso AutoWidget v1.3.1
 ================================
-- Instant cold-boot & Reload Skin cache display (reuselanguageinvoker, batched offscreen items, lazy imports, lock-free local JSON reads)
-- Home-load settling quiet window so background refreshes never starve initial cached widgets
-- Eliminated cold-boot double-reloads and upgraded per-widget drain coalescing for merged widgets
+- Added 15-second post-playback quiet grace window so background widget refreshes never contend with consecutive binge episode handoffs
+- Retains v1.3.0 instant cold-boot & Reload Skin cache display, Home-load settling window, and per-widget drain coalescing
