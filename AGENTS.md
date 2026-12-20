@@ -26,7 +26,7 @@ kodi-addon-checker --branch=omega --skip-dependency-checks .  # optional if inst
 ## 4. Key Entrypoints
 
 - `main.py` — plugin router (`resources.lib.common.router.dispatch`, `reuselanguageinvoker` thread-safe sessions, batched `offscreen=True` `addDirectoryItems`).
-- `service.py` — background refresh daemon (`resources.lib.refresh.RefreshService`, Home-load settle window, post-playback quiet grace window, coalescing queue).
+- `service.py` — background refresh daemon (`resources.lib.refresh.RefreshService`, Home-load settle window, post-playback quiet grace window, addon-agnostic per-plugin-host serialization + 1.5s inter-item stagger, coalescing queue).
 - `context_add.py`, `context_refresh.py`, `context_refresh_single.py`, `clear_cache_single.py` — Kodi context menu hooks.
 
 ## 5. Repository Invariants (Don't / Do)
