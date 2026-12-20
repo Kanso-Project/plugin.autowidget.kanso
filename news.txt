@@ -1,4 +1,4 @@
-Kanso AutoWidget v1.3.2
+Kanso AutoWidget v1.3.3
 ================================
-- Fixed post-playback quiet grace race: RefreshService now detects isPlayingVideo() True -> False exit edges directly so the 15-second quiet window arms immediately during consecutive binge episode handoffs without waiting for Kodi's delayed Player.onPlayBackEnded callback
-- Retains v1.3.0 instant cold-boot & Reload Skin cache display, Home-load settling window, and per-widget drain coalescing
+- Serialize concurrent background refreshes per target plugin host in RefreshService._processQueue() while keeping distinct plugins and non-plugin paths running in parallel
+- Add a 1.5s abort-safe inter-item stagger between consecutive refreshes of the same plugin addon to reduce cold CPythonInvoker contention

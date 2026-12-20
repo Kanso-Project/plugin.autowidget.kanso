@@ -8,6 +8,7 @@ import random
 import re
 import threading
 import time
+import urllib.parse
 
 import xbmc
 import xbmcgui
@@ -31,6 +32,16 @@ def _norm_text(value):
     if not cleaned:
         return ""
     return _WHITESPACE_RE.sub(" ", cleaned).strip().lower()
+
+
+def _path_plugin_host(path):
+    """Return lowercase addon ID for `plugin://<addon_id>/...` URLs, else empty string."""
+    if not path or not isinstance(path, str):
+        return ""
+    parsed = urllib.parse.urlparse(path.strip())
+    if (parsed.scheme or "").lower() != "plugin":
+        return ""
+    return (parsed.hostname or parsed.netloc or "").strip().lower()
 
 
 def _extract_external_ids(item):
@@ -222,17 +233,21 @@ class RefreshService(xbmc.Monitor):
         self._playback_lock = threading.Lock()
         self._in_flight_hashes = set()
         self._in_flight_widgets = {}
+        self._in_flight_hosts = set()
+        self._host_last_done_mono = {}
         self._recent_writes = {}
 
-        # Home-load settling grace period, Reload Skin burst quiet window, and
-        # post-playback grace window so background refreshes never starve initial
-        # cached widget display or consecutive-episode binge handoffs.
+        # Home-load settling grace period, Reload Skin burst quiet window,
+        # post-playback grace window, and per-plugin-host stagger so background
+        # refreshes never starve initial cached widget display, binge handoffs,
+        # or spawn concurrent cold invokers against the same plugin addon.
         self._service_start_mono = time.monotonic()
         self._startup_settle_secs = 30.0 if self.low_end else 8.0
         self._burst_quiet_secs = 3.0
         self._burst_max_wait_secs = 8.0
         self._widget_coalesce_cap_secs = 20.0
         self._post_playback_grace_secs = 15.0
+        self._same_host_stagger_secs = 1.5
         self._burst_start_mono = None
         self._last_queue_push_mono = None
         self._was_playing_video = False
@@ -516,6 +531,53 @@ class RefreshService(xbmc.Monitor):
             utils.update_container(True, widget_ids=batch)
         return batch
 
+    def _try_claim_next_item(self):
+        """Atomically claim the first queued job whose plugin host is not busy or cooling down.
+
+        Preserves strict single lock order (`_queue_lock` -> `queue.mutex`) so worker
+        threads can never deadlock or double-claim two paths for the same `plugin://<addon_id>`,
+        while still allowing distinct plugins and non-plugin paths to run in parallel.
+        """
+        with self._queue_lock:
+            now = time.monotonic()
+            stagger = max(0.0, float(getattr(self, "_same_host_stagger_secs", 0.0) or 0.0))
+            min_wait = None
+
+            def _eligible(item):
+                nonlocal min_wait
+                if not isinstance(item, tuple) or len(item) < 3:
+                    return True
+                p_hash, p_url, _ = item
+                if p_hash in self._in_flight_hashes:
+                    min_wait = 0.25 if min_wait is None else min(min_wait, 0.25)
+                    return False
+                host = _path_plugin_host(p_url)
+                if host:
+                    if host in self._in_flight_hosts:
+                        min_wait = 0.25 if min_wait is None else min(min_wait, 0.25)
+                        return False
+                    if stagger > 0.0:
+                        last_done = self._host_last_done_mono.get(host)
+                        if last_done is not None:
+                            rem = stagger - (now - last_done)
+                            if rem > 0.0:
+                                wait_step = min(0.25, max(0.02, rem))
+                                min_wait = wait_step if min_wait is None else min(min_wait, wait_step)
+                                return False
+                return True
+
+            claimed = self.queue.pop_first_matching(_eligible)
+            if claimed is None:
+                return None, (min_wait if min_wait is not None else 0.5)
+
+            path_hash, path, widget_id = claimed
+            host = _path_plugin_host(path)
+            self._in_flight_hashes.add(path_hash)
+            self._in_flight_widgets[path_hash] = {widget_id} if widget_id else set()
+            if host:
+                self._in_flight_hosts.add(host)
+            return (path_hash, path, widget_id, host), 0.0
+
     def _processQueue(self):
         utils.log("Starting processing queue", "info")
 
@@ -530,31 +592,22 @@ class RefreshService(xbmc.Monitor):
                     break
                 if self._should_defer_for_playback():
                     continue
-            try:
-                path_hash, path, widget_id = self.queue.get(timeout=0.5)
-            except queue.Empty:
-                self._flush_pending_refreshes(force=False)
-                continue
 
-            # Re-check playback grace & settling window if woken up during an episode handoff or Reload Skin burst
-            if self._should_defer_for_playback():
-                self.queue.put((path_hash, path, widget_id))
-                if self.waitForAbort(0.5):
+            claimed, wait_secs = self._try_claim_next_item()
+            if claimed is None:
+                self._flush_pending_refreshes(force=False)
+                if self.waitForAbort(wait_secs):
                     break
                 continue
-            if not self._wait_for_home_settle():
-                break
 
-            initial_widgets = set(cache.widgets_for_path(path))
-            if widget_id:
-                initial_widgets.add(widget_id)
-            with self._queue_lock:
-                if path_hash in self._in_flight_hashes:
-                    continue
-                self._in_flight_hashes.add(path_hash)
-                self._in_flight_widgets[path_hash] = initial_widgets
-
+            path_hash, path, widget_id, host = claimed
             try:
+                extra_widgets = set(cache.widgets_for_path(path))
+                if extra_widgets:
+                    with self._queue_lock:
+                        if path_hash in self._in_flight_widgets:
+                            self._in_flight_widgets[path_hash].update(extra_widgets)
+
                 history_path = os.path.join(addon_data, f"{path_hash}.history")
                 cache_data = utils.read_json(history_path) if xbmcvfs.exists(history_path) else None
                 utils.log(f"Dequeued cache update: {str(path_hash)[:5]} {path}", "info")
@@ -569,6 +622,14 @@ class RefreshService(xbmc.Monitor):
                     self._in_flight_hashes.discard(path_hash)
                     self._in_flight_widgets.pop(path_hash, None)
                     now_mono = time.monotonic()
+                    if host:
+                        self._in_flight_hosts.discard(host)
+                        self._host_last_done_mono[host] = now_mono
+                        if len(self._host_last_done_mono) > 128:
+                            cutoff = now_mono - max(60.0, self._same_host_stagger_secs * 4.0)
+                            self._host_last_done_mono = {
+                                k: ts for k, ts in self._host_last_done_mono.items() if ts >= cutoff
+                            }
                     self._recent_writes[path_hash] = now_mono
                     if len(self._recent_writes) > 256:
                         cutoff = now_mono - 30.0
@@ -1269,6 +1330,17 @@ class OrderedSetQueue(queue.Queue):
         item = self.queue.pop(0)
         self._seen.discard(item)
         return item
+
+    def pop_first_matching(self, predicate):
+        """Atomically pop and return the first queued item matching predicate, or None."""
+        with self.not_empty:
+            for idx, item in enumerate(self.queue):
+                if predicate(item):
+                    self.queue.pop(idx)
+                    self._seen.discard(item)
+                    self.not_full.notify()
+                    return item
+            return None
 
     def pending_widget_ids(self):
         """Return set of widget IDs currently queued for background refresh."""

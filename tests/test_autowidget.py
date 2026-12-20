@@ -1785,3 +1785,182 @@ def test_playback_exit_edge_arms_grace_window_before_delayed_callback(kodi_env):
     finally:
         kodi_env.abort_requested = True
         svc.cleanup()
+
+
+def test_path_plugin_host_extraction():
+    from resources.lib import refresh
+
+    assert refresh._path_plugin_host("plugin://plugin.video.alpha/trending?page=1") == "plugin.video.alpha"
+    assert refresh._path_plugin_host("  PLUGIN://Plugin.Video.Beta/list  ") == "plugin.video.beta"
+    assert refresh._path_plugin_host("videodb://movies/titles/") == ""
+    assert refresh._path_plugin_host("special://profile/playlists/video/") == ""
+    assert refresh._path_plugin_host("") == ""
+    assert refresh._path_plugin_host(None) == ""
+
+
+def test_ordered_set_queue_pop_first_matching_skips_blocked_items():
+    from resources.lib import refresh
+
+    q = refresh.OrderedSetQueue()
+    q.put(("h1", "plugin://plugin.video.alpha/1", "w1"))
+    q.put(("h2", "plugin://plugin.video.alpha/2", "w2"))
+    q.put(("h3", "plugin://plugin.video.beta/1", "w3"))
+
+    # Skip alpha items and claim beta without disturbing FIFO order of alpha items
+    item = q.pop_first_matching(lambda it: refresh._path_plugin_host(it[1]) != "plugin.video.alpha")
+    assert item == ("h3", "plugin://plugin.video.beta/1", "w3")
+    assert q.pop_first_matching(lambda it: refresh._path_plugin_host(it[1]) != "plugin.video.alpha") is None
+
+    # Popped item is removed from _seen so it can be re-queued cleanly
+    q.put(("h3", "plugin://plugin.video.beta/1", "w3"))
+    assert q.get() == ("h1", "plugin://plugin.video.alpha/1", "w1")
+    assert q.get() == ("h2", "plugin://plugin.video.alpha/2", "w2")
+    assert q.get() == ("h3", "plugin://plugin.video.beta/1", "w3")
+
+
+def test_refresh_service_serializes_same_plugin_host_and_parallelizes_distinct_hosts(kodi_env):
+    """Two workers run distinct plugins concurrently while strictly serializing + staggering same-plugin routes."""
+    import threading
+    import time as _time
+    from unittest.mock import patch
+    from resources.lib import refresh
+    from resources.lib.common import cache
+
+    kodi_env.infolabels["System.FreeMemory"] = "1024 MB"
+    svc = refresh.RefreshService(start_loop=False)
+    try:
+        svc._startup_settle_secs = 0.0
+        svc._burst_quiet_secs = 0.0
+        svc._burst_max_wait_secs = 0.0
+        svc._same_host_stagger_secs = 0.08
+
+        lock = threading.Lock()
+        active_per_host = {}
+        max_concurrent_per_host = {}
+        events = []
+        alpha1_started = threading.Event()
+        beta1_started = threading.Event()
+        all_done = threading.Event()
+        completed = []
+
+        def fake_cache_and_update(path, widget_id, cache_data):
+            host = refresh._path_plugin_host(path)
+            t_start = _time.monotonic()
+            with lock:
+                active_per_host[host] = active_per_host.get(host, 0) + 1
+                max_concurrent_per_host[host] = max(
+                    max_concurrent_per_host.get(host, 0), active_per_host[host]
+                )
+                events.append(("start", path, t_start))
+            try:
+                if path.endswith("/1") and "alpha" in path:
+                    alpha1_started.set()
+                    # Wait briefly for beta/1 to prove distinct plugins overlap in parallel
+                    beta1_started.wait(timeout=2.0)
+                elif "beta" in path:
+                    beta1_started.set()
+                    alpha1_started.wait(timeout=2.0)
+                else:
+                    _time.sleep(0.01)
+                return []
+            finally:
+                t_end = _time.monotonic()
+                with lock:
+                    active_per_host[host] -= 1
+                    events.append(("end", path, t_end))
+                    completed.append(path)
+                    if len(completed) == 3:
+                        all_done.set()
+
+        with patch.object(cache, "cache_and_update", side_effect=fake_cache_and_update):
+            svc.queue.put(("ha1", "plugin://plugin.video.alpha/1", "w1"))
+            svc.queue.put(("ha2", "plugin://plugin.video.alpha/2", "w2"))
+            svc.queue.put(("hb1", "plugin://plugin.video.beta/1", "w3"))
+            assert all_done.wait(timeout=5.0), f"Timed out waiting for workers; completed={completed}"
+
+        assert alpha1_started.is_set() and beta1_started.is_set()
+        assert max_concurrent_per_host["plugin.video.alpha"] == 1
+        assert max_concurrent_per_host["plugin.video.beta"] == 1
+
+        # alpha/2 must start strictly after alpha/1 ended + stagger cooldown
+        alpha1_end = next(ts for kind, p, ts in events if kind == "end" and p.endswith("alpha/1"))
+        alpha2_start = next(ts for kind, p, ts in events if kind == "start" and p.endswith("alpha/2"))
+        assert (alpha2_start - alpha1_end) >= 0.07
+
+        # beta/1 overlapped with alpha/1 (no head-of-line blocking behind alpha/2)
+        beta1_start = next(ts for kind, p, ts in events if kind == "start" and p.endswith("beta/1"))
+        assert beta1_start < alpha1_end + 0.5
+    finally:
+        kodi_env.abort_requested = True
+        svc.cleanup()
+
+
+def test_refresh_service_releases_host_lock_on_exception_and_aborts_cleanly(kodi_env):
+    """An exception in cache_and_update must release the host slot so queued items for the same plugin proceed."""
+    import threading
+    from unittest.mock import patch
+    from resources.lib import refresh
+    from resources.lib.common import cache
+
+    kodi_env.infolabels["System.FreeMemory"] = "1024 MB"
+    svc = refresh.RefreshService(start_loop=False)
+    try:
+        svc._startup_settle_secs = 0.0
+        svc._burst_quiet_secs = 0.0
+        svc._same_host_stagger_secs = 0.02
+
+        second_ran = threading.Event()
+        calls = []
+
+        def flaky_update(path, widget_id, cache_data):
+            calls.append(path)
+            if path.endswith("/fail"):
+                raise RuntimeError("simulated plugin crash")
+            second_ran.set()
+            return []
+
+        with patch.object(cache, "cache_and_update", side_effect=flaky_update):
+            svc.queue.put(("hf1", "plugin://plugin.video.gamma/fail", "w1"))
+            svc.queue.put(("hf2", "plugin://plugin.video.gamma/ok", "w2"))
+            assert second_ran.wait(timeout=3.0), f"Second item starved after exception; calls={calls}"
+
+        assert calls == ["plugin://plugin.video.gamma/fail", "plugin://plugin.video.gamma/ok"]
+        with svc._queue_lock:
+            assert "plugin.video.gamma" not in svc._in_flight_hosts
+    finally:
+        kodi_env.abort_requested = True
+        for t in svc._workers:
+            t.join(timeout=1.0)
+        assert all(not t.is_alive() for t in svc._workers)
+        svc.cleanup()
+
+
+def test_refresh_service_does_not_serialize_non_plugin_paths(kodi_env):
+    """Non-plugin paths (e.g. videodb://) remain eligible to run concurrently across both workers."""
+    import threading
+    from unittest.mock import patch
+    from resources.lib import refresh
+    from resources.lib.common import cache
+
+    kodi_env.infolabels["System.FreeMemory"] = "1024 MB"
+    svc = refresh.RefreshService(start_loop=False)
+    try:
+        svc._startup_settle_secs = 0.0
+        svc._burst_quiet_secs = 0.0
+        svc._same_host_stagger_secs = 5.0  # Large stagger must NOT block non-plugin URLs
+
+        barrier = threading.Barrier(2, timeout=3.0)
+        both_overlapped = threading.Event()
+
+        def parallel_non_plugin(path, widget_id, cache_data):
+            barrier.wait()
+            both_overlapped.set()
+            return []
+
+        with patch.object(cache, "cache_and_update", side_effect=parallel_non_plugin):
+            svc.queue.put(("v1", "videodb://movies/titles/", "w1"))
+            svc.queue.put(("v2", "videodb://tvshows/titles/", "w2"))
+            assert both_overlapped.wait(timeout=4.0)
+    finally:
+        kodi_env.abort_requested = True
+        svc.cleanup()
