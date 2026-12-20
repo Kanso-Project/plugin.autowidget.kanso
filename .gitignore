@@ -11,3 +11,6 @@ build/
 .venv/
 .DS_Store
 Thumbs.db
+AGENTS.local.md
+.env.local
+.gemini/
